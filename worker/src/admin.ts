@@ -7,12 +7,13 @@
  */
 import { buildReport, leadOutcome, type ReportLead } from "./report.ts";
 import { DEFAULT_RULES, normalizeRules, RULE_QUESTIONS, type Rules } from "./rules.ts";
+import { cacheSavedRules, cspRulesConfig, loadRulesInfo, type RulesEnv } from "./rules-source.ts";
 import { runOutcomeSync, type SyncEnv } from "./outcomes.ts";
 import { parseServiceAccount } from "./google.ts";
 import { buildAppointments, buildLeaderboard, type SalesLead } from "./sales.ts";
 import { pushReport } from "./csp-push-health.ts";
 
-export type AdminEnv = SyncEnv & {
+export type AdminEnv = SyncEnv & RulesEnv & {
   ADMIN_TOKEN?: string;
   SIMPLECHECK_API_TOKEN?: string;
   SIMPLECHECK_MODE?: string;
@@ -23,31 +24,14 @@ export type AdminEnv = SyncEnv & {
 type Json = (data: unknown, status: number, headers: Record<string, string>) => Response;
 
 const SQL_NOW = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
-const RULES_TTL_MS = 30_000;
-let rulesCache: { rules: Rules; at: number } | null = null;
-
-/** The current rules; a missing or unreadable row means the defaults (only the "No" capital answer is turned away). */
-export async function loadRules(db: D1Database): Promise<Rules> {
-  if (rulesCache && Date.now() - rulesCache.at < RULES_TTL_MS) return rulesCache.rules;
-  let rules = DEFAULT_RULES;
-  try {
-    const row = await db.prepare("SELECT value FROM settings WHERE key = 'rules'").first<{ value: string }>();
-    if (row?.value) rules = normalizeRules(JSON.parse(row.value));
-  } catch (err) {
-    console.error("[rules] could not load, using defaults:", String(err).slice(0, 160));
-    return DEFAULT_RULES; // not cached: try again on the next request
-  }
-  rulesCache = { rules, at: Date.now() };
-  return rules;
-}
-
+/** Save this funnel's D1 copy. Only reached while the CSP holds no rules (see the POST /admin/rules route). */
 async function saveRules(db: D1Database, raw: unknown): Promise<Rules> {
   const rules = normalizeRules(raw);
   await db.prepare(
     `INSERT INTO settings (key, value, updated_at) VALUES ('rules', ?1, ${SQL_NOW})
      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
   ).bind(JSON.stringify(rules)).run();
-  rulesCache = { rules, at: Date.now() };
+  cacheSavedRules(rules);
   return rules;
 }
 
@@ -175,13 +159,24 @@ export async function handleAdmin(request: Request, env: AdminEnv, path: string,
   }
 
   if (request.method === "GET" && path === "/admin/rules") {
-    rulesCache = null; // the editor always reads the stored rules
-    return json({ ok: true, rules: await loadRules(env.DB), questions: RULE_QUESTIONS, defaults: DEFAULT_RULES }, 200, cors);
+    // The editor always reads the rules in force, uncached. `source` "csp" = they live on Lead Scoring in the CSP and
+    // this page only shows them; `editable` is false then, and while the CSP cannot be asked.
+    const info = await loadRulesInfo(env, { fresh: true });
+    const editable = !cspRulesConfig(env) || info.cspStored === false;
+    return json({ ok: true, rules: info.rules, source: info.origin, editable, questions: RULE_QUESTIONS, defaults: DEFAULT_RULES }, 200, cors);
   }
 
   if (request.method === "POST" && path === "/admin/rules") {
     const body = (await request.json().catch(() => null)) as { rules?: unknown } | null;
     if (!body || typeof body.rules !== "object" || body.rules === null) return json({ ok: false, error: "Bad request" }, 400, cors);
+    // Once the CSP holds rules, a save here would be ignored: refuse it. Refuse too while the CSP cannot be asked.
+    if (cspRulesConfig(env)) {
+      const info = await loadRulesInfo(env, { fresh: true });
+      if (info.cspStored !== false) {
+        const error = info.cspStored ? "These rules are edited on Lead Scoring in the CSP now." : "Could not check the CSP's rules. Try again in a minute.";
+        return json({ ok: false, error }, 409, cors);
+      }
+    }
     return json({ ok: true, rules: await saveRules(env.DB, body.rules) }, 200, cors);
   }
 

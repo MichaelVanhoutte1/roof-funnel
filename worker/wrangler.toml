@@ -57,6 +57,11 @@ CORTANA_WEBHOOKS = """{
 CSP_LEADS_PUSH_ENABLED = "true"
 CSP_LEADS_URL = "https://csp-api.startroofrejuvenating.com/webhook/funnel-leads"
 
+# Disqualify rules from Lead Scoring in the CSP (worker/src/rules-source.ts): a signed POST to /webhook/funnel/rules on
+# the CSP_LEADS_URL host, with the same FUNNEL_LEADS_SECRET. While the CSP holds no rules, this funnel's own copy
+# (D1 settings.rules, the /admin/ Rules tab) stays in force; once it holds rules, the /admin/ tab is read-only.
+CSP_RULES_ENABLED = "true"
+
 # 1. Outcome sync (GHL pipeline, setter call log, closer appointments, Fathom / Google Meet attendance) on the half hour.
 # 2. Cortana stage milestones every ten minutes in between (never the same minute: each run has its own subrequest
 #    budget). The second expression is matched verbatim in index.ts (CORTANA_CRON) — change both together.

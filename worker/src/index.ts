@@ -36,7 +36,8 @@ import { creditAlertMessage, creditProblemMessage, leadAlertMessage, leadWithdra
 import { identityKey, offerAmounts, runPreQualification, type CreditReport, type CreditResult } from "./simplecheck.ts";
 import { answerDqReason, answersQualify, creditDqReason, creditRulesApply, publicDqKind, type Answers, type Rules } from "./rules.ts";
 import { lookupPhone, phoneLookupConfig, type LineType, type PhoneLookup } from "./phone-lookup.ts";
-import { handleAdmin, loadRules } from "./admin.ts";
+import { handleAdmin } from "./admin.ts";
+import { loadRules } from "./rules-source.ts";
 import { runOutcomeSync } from "./outcomes.ts";
 import { ABANDONED_CRON, clearAbandonedTag, syncAbandoned } from "./abandoned.ts";
 import { CSP_PUSH_CRON, drainPending, pushOne } from "./csp-push.ts";
@@ -90,6 +91,8 @@ export interface Env {
   CSP_LEADS_URL?: string;
   /** Standard Webhooks signing secret shared with the CSP (secret). */
   FUNNEL_LEADS_SECRET?: string;
+  /** "true" = the disqualify rules come from Lead Scoring in the CSP (rules-source.ts); else this funnel's D1 copy. */
+  CSP_RULES_ENABLED?: string;
 }
 
 const HONEYPOT_FIELD = "contact_fax";
@@ -432,7 +435,7 @@ async function handleLead(request: Request, env: Env, ctx: ExecutionContext, par
   const email = isValidEmail(input.email) ? input.email.trim() : undefined;
   const tracking = pickTracking(body.tracking);
 
-  const rules = await loadRules(env.DB);
+  const rules = await loadRules(env);
   const answers = { timeline: input.timeline, business_owner: input.business_owner, capital: input.capital };
   // The answer rules decide first; a credit rule can still turn a calendar route into "dq" further down.
   const answerDq: string | null = partial ? null : answerDqReason(rules, answers);
@@ -735,7 +738,7 @@ async function handleEmailCapture(request: Request, env: Env, ctx: ExecutionCont
       const id = await upsertSurveyContact(cfg, {
         name: input.name, email, city: input.city, timezone: typeof tracking?.timezone === "string" ? tracking.timezone : undefined,
         timeline: input.timeline, business_owner: input.business_owner, capital: input.capital,
-        qualified: input.capital ? answersQualify(await loadRules(env.DB), { timeline: input.timeline, business_owner: input.business_owner, capital: input.capital }) : null,
+        qualified: input.capital ? answersQualify(await loadRules(env), { timeline: input.timeline, business_owner: input.business_owner, capital: input.capital }) : null,
       });
       await env.DB.prepare("UPDATE email_captures SET ghl_contact_id = ?1, ghl_status = 'sent', ghl_error = NULL WHERE email = ?2").bind(id, email).run();
       console.log("[contact] email-only → GHL contact", id);
@@ -1046,7 +1049,7 @@ async function handleEvent(request: Request, env: Env, ctx: ExecutionContext): P
   if (typeof fields.email === "string" && !isValidEmail(fields.email)) delete fields.email;
   if (event === "qualified") {
     // Qualified needs answers that pass the rules (capital answered, nothing disqualifying) and an email on file.
-    const rules = await loadRules(env.DB);
+    const rules = await loadRules(env);
     const given = (k: string): string | undefined => (typeof fields[k] === "string" ? (fields[k] as string) : undefined);
     const answers = { timeline: given("timeline"), business_owner: given("business_owner"), capital: given("capital") };
     const passes = answersQualify(rules, answers);
@@ -1134,7 +1137,7 @@ async function handleBook(request: Request, env: Env, ctx: ExecutionContext): Pr
   // A credit rule can be broken by a result that arrived after routing (a slow check let the lead through).
   // Judge what is on the row once more before a call is booked. If this cannot be read, booking goes ahead.
   try {
-    const rules = await loadRules(env.DB);
+    const rules = await loadRules(env);
     if (creditRulesApply(rules, { capital: lead.capital })) {
       const stored = await env.DB.prepare(
         `SELECT credit_status, ${CREDIT_RESULT_COLUMNS.join(", ")} FROM leads WHERE id = ?1`,
