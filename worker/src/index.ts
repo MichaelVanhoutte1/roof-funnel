@@ -37,7 +37,7 @@ import { identityKey, offerAmounts, runPreQualification, type CreditReport, type
 import { answerDqReason, answersQualify, creditDqReason, creditRulesApply, publicDqKind, type Answers, type Rules } from "./rules.ts";
 import { lookupPhone, phoneLookupConfig, type LineType, type PhoneLookup } from "./phone-lookup.ts";
 import { handleAdmin } from "./admin.ts";
-import { loadRules } from "./rules-source.ts";
+import { loadRules, syncRulesFromCsp } from "./rules-source.ts";
 import { runOutcomeSync } from "./outcomes.ts";
 import { ABANDONED_CRON, clearAbandonedTag, syncAbandoned } from "./abandoned.ts";
 import { CSP_PUSH_CRON, drainPending, pushOne } from "./csp-push.ts";
@@ -1232,6 +1232,7 @@ export default {
   async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     if (event.cron === CSP_PUSH_CRON) {
       ctx.waitUntil(drainPending(env)); // logs only when it ran, so the 2-minute tick stays quiet while the switch is off
+      ctx.waitUntil(syncRulesFromCsp(env)); // Lead Scoring rules → D1 (rules-source.ts); quiet unless it copies or fails
       return;
     }
     const job = event.cron === CORTANA_CRON ? "cortana milestones" : event.cron === ABANDONED_CRON ? "abandoned starts" : "outcome sync";

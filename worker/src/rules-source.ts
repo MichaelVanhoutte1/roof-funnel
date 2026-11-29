@@ -1,16 +1,15 @@
 /**
  * Where the disqualify rules come from (sprint roof-funnel-d1-retire, `settings.rules` → CSP `funnel_rules`).
  *
- * The rules are edited on Lead Scoring in the roof CSP. The Worker asks the CSP's signed `POST /webhook/funnel/rules`
- * (`rules.get`, Standard Webhooks with FUNNEL_LEADS_SECRET, the same caller and secret as the lead push):
- *   - the CSP holds rules           → those rules (origin "csp");
- *   - the CSP holds none yet        → this funnel's own D1 copy, `settings.rules` (origin "funnel"), so shipping this
- *                                     before the one-time copy changes nothing;
- *   - the CSP cannot be reached     → the last copy the CSP gave this isolate, else the D1 copy. Routing never waits on
- *                                     a CSP outage for more than one 3 s timeout per isolate per 30 s, and never falls
- *                                     back to the defaults while a stored copy exists.
- * Off (D1 only, as before) unless CSP_RULES_ENABLED = "true" with a valid CSP_LEADS_URL and FUNNEL_LEADS_SECRET.
- * Results are cached 30 s per isolate, as before. Logs carry codes only, never the rules.
+ * The rules are edited on Lead Scoring in the roof CSP. Every two minutes (the lead-push cron) the Worker asks the CSP's
+ * signed `POST /webhook/funnel/rules` (`rules.get`, Standard Webhooks with FUNNEL_LEADS_SECRET, the same caller and
+ * secret as the lead push) and writes the answer through to this funnel's own copy, D1 `settings.rules`:
+ *   - the CSP holds rules         → `settings.rules` becomes those rules (written only when they differ);
+ *   - the CSP holds none yet      → `settings.rules` is left alone, so shipping this before the one-time copy changes
+ *                                   nothing and the /admin/ Rules tab stays the editor;
+ *   - the CSP cannot be reached   → left alone: routing keeps the last copy the CSP gave (at most ~2 minutes old).
+ * Routing (`loadRules`) reads only D1, cached 30 s per isolate, exactly as before: a lead never waits on the CSP.
+ * Off unless CSP_RULES_ENABLED = "true" with a valid CSP_LEADS_URL and FUNNEL_LEADS_SECRET. Logs carry codes only.
  */
 import { CSP_HOSTS, SECRET_MIN_LENGTH } from "./csp-push.ts";
 import { DEFAULT_RULES, normalizeRules, type Rules } from "./rules.ts";
@@ -23,53 +22,70 @@ export type RulesEnv = {
   FUNNEL_LEADS_SECRET?: string;
 };
 
-/** "csp" = Lead Scoring in the CSP; "funnel" = this funnel's D1 copy; "default" = nothing stored anywhere. */
-export type RulesOrigin = "csp" | "funnel" | "default";
-
-export type LoadedRules = {
-  rules: Rules;
-  origin: RulesOrigin;
-  /** What the CSP said: true = it holds rules, false = none yet, null = not asked (switch off) or not reachable. */
-  cspStored: boolean | null;
-};
-
 export const RULES_TTL_MS = 30_000;
-const CSP_TIMEOUT_MS = 3_000;
+const CSP_TIMEOUT_MS = 5_000;
 export const CSP_RULES_PATH = "/webhook/funnel/rules";
+const SQL_NOW = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
 
 type Fetch = typeof fetch;
 
-let cache: { loaded: LoadedRules; at: number } | null = null;
-/** The last rules the CSP returned in this isolate: the fallback while it is unreachable. */
-let lastCsp: Rules | null = null;
+let cache: { rules: Rules; at: number } | null = null;
 
-/** Test hook: forget the cache and the last CSP copy. */
+/** Test hook: forget the cache. */
 export function resetRulesCache(): void {
   cache = null;
-  lastCsp = null;
 }
 
-/** Put a just-saved D1 copy in the cache (the funnel /admin/ editor, only while the CSP holds no rules). */
-export function cacheSavedRules(rules: Rules): void {
-  cache = { loaded: { rules, origin: "funnel", cspStored: false }, at: Date.now() };
+/** The rules routing uses: this funnel's D1 copy; a missing or unreadable row means the defaults. */
+export async function loadRules(env: Pick<RulesEnv, "DB">): Promise<Rules> {
+  if (cache && Date.now() - cache.at < RULES_TTL_MS) return cache.rules;
+  let rules = DEFAULT_RULES;
+  try {
+    const stored = await readD1(env.DB);
+    if (stored) rules = stored;
+  } catch (err) {
+    console.error("[rules] could not load, using defaults:", String(err).slice(0, 160));
+    return DEFAULT_RULES; // not cached: try again on the next request
+  }
+  cache = { rules, at: Date.now() };
+  return rules;
 }
 
-/** The signed rules URL and secret, or null when the CSP source is off or misconfigured. */
-export function cspRulesConfig(env: RulesEnv): { url: string; secret: string } | null {
-  if ((env.CSP_RULES_ENABLED ?? "").trim().toLowerCase() !== "true") return null;
+/** Save the D1 copy and put it in force in this isolate at once (other isolates within 30 s). */
+export async function saveD1Rules(db: D1Database, rules: Rules): Promise<void> {
+  await db.prepare(
+    `INSERT INTO settings (key, value, updated_at) VALUES ('rules', ?1, ${SQL_NOW})
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+  ).bind(JSON.stringify(rules)).run();
+  cache = { rules, at: Date.now() };
+}
+
+/** This funnel's D1 copy; null = nothing stored. Throws on a database error. */
+async function readD1(db: D1Database): Promise<Rules | null> {
+  const row = await db.prepare("SELECT value FROM settings WHERE key = 'rules'").first<{ value: string }>();
+  return row?.value ? normalizeRules(JSON.parse(row.value)) : null;
+}
+
+export type CspRulesSetup = { cfg: { url: string; secret: string } } | { off: string };
+
+/** The signed rules URL and secret, or why there are none: "off" (switch not "true"), else a misconfiguration. */
+export function cspRulesSetup(env: RulesEnv): CspRulesSetup {
+  if ((env.CSP_RULES_ENABLED ?? "").trim().toLowerCase() !== "true") return { off: "off" };
   const secret = (env.FUNNEL_LEADS_SECRET ?? "").trim();
-  if (secret.length < SECRET_MIN_LENGTH) return null;
+  if (!secret) return { off: "config: FUNNEL_LEADS_SECRET missing" };
+  if (secret.length < SECRET_MIN_LENGTH) return { off: "config: FUNNEL_LEADS_SECRET too short" };
   let base: URL;
   try {
     base = new URL((env.CSP_LEADS_URL ?? "").trim());
   } catch {
-    return null;
+    return { off: "config: CSP_LEADS_URL missing or not a URL" };
   }
-  if (base.protocol !== "https:" || !CSP_HOSTS.includes(base.hostname)) return null;
-  return { url: new URL(CSP_RULES_PATH, base.origin).toString(), secret };
+  if (base.protocol !== "https:") return { off: "config: CSP_LEADS_URL is not https" };
+  if (!CSP_HOSTS.includes(base.hostname)) return { off: "config: CSP_LEADS_URL is not the roof CSP API host" };
+  return { cfg: { url: new URL(CSP_RULES_PATH, base.origin).toString(), secret } };
 }
 
-type CspAnswer = { ok: true; rules: Rules | null } | { ok: false; error: string };
+export type CspAnswer = { ok: true; rules: Rules | null } | { ok: false; error: string };
 
 /** One signed `rules.get`. `rules: null` = the CSP holds no rules yet. */
 export async function fetchCspRules(cfg: { url: string; secret: string }, fetchImpl: Fetch = fetch): Promise<CspAnswer> {
@@ -103,48 +119,42 @@ export async function fetchCspRules(cfg: { url: string; secret: string }, fetchI
   return { ok: true, rules: normalizeRules(raw) };
 }
 
-/** This funnel's D1 copy; null = nothing stored. Throws on a database error. */
-async function readD1(db: D1Database): Promise<Rules | null> {
-  const row = await db.prepare("SELECT value FROM settings WHERE key = 'rules'").first<{ value: string }>();
-  return row?.value ? normalizeRules(JSON.parse(row.value)) : null;
-}
+export type RulesSync =
+  | { status: "off" }
+  | { status: "misconfigured"; error: string }
+  | { status: "unreachable"; error: string }
+  | { status: "csp_empty" }
+  | { status: "unchanged" }
+  | { status: "copied" };
 
-/** The rules in force and where they came from. `fresh` skips the cache (the /admin/ editor). */
-export async function loadRulesInfo(env: RulesEnv, opts: { fresh?: boolean; fetchImpl?: Fetch } = {}): Promise<LoadedRules> {
-  if (!opts.fresh && cache && Date.now() - cache.at < RULES_TTL_MS) return cache.loaded;
-  const cfg = cspRulesConfig(env);
-  let cspStored: boolean | null = null;
-  if (cfg) {
-    const answer = await fetchCspRules(cfg, opts.fetchImpl);
-    if (answer.ok && answer.rules) {
-      lastCsp = answer.rules;
-      return remember({ rules: answer.rules, origin: "csp", cspStored: true });
-    }
-    if (answer.ok) {
-      cspStored = false;
-      lastCsp = null; // the CSP row was removed: do not keep routing on an old copy of it
-    } else {
-      console.error("[rules] CSP rules not read:", answer.error);
-      // Cached like any answer, so an outage costs one timeout per isolate per 30 s, not one per lead.
-      if (lastCsp) return remember({ rules: lastCsp, origin: "csp", cspStored: null });
-    }
+/** Ask the CSP once and write its rules through to D1 when they differ (the cron, and the /admin/ tab). */
+export async function syncRulesFromCsp(env: RulesEnv, fetchImpl: Fetch = fetch): Promise<RulesSync> {
+  const setup = cspRulesSetup(env);
+  if ("off" in setup) {
+    if (setup.off === "off") return { status: "off" };
+    console.error("[rules] CSP rules switched on but not configured:", setup.off);
+    return { status: "misconfigured", error: setup.off };
   }
-  let d1: Rules | null;
+  const answer = await fetchCspRules(setup.cfg, fetchImpl);
+  if (!answer.ok) {
+    console.error("[rules] CSP rules not read:", answer.error);
+    return { status: "unreachable", error: answer.error };
+  }
+  if (!answer.rules) return { status: "csp_empty" };
+  let current: Rules | null;
   try {
-    d1 = await readD1(env.DB);
+    current = await readD1(env.DB);
   } catch (err) {
-    console.error("[rules] could not load, using defaults:", String(err).slice(0, 160));
-    return { rules: DEFAULT_RULES, origin: "default", cspStored }; // not cached: try again on the next request
+    console.error("[rules] could not read the D1 copy:", String(err).slice(0, 160));
+    return { status: "unreachable", error: "d1_read" };
   }
-  return remember(d1 ? { rules: d1, origin: "funnel", cspStored } : { rules: DEFAULT_RULES, origin: "default", cspStored });
-}
-
-function remember(loaded: LoadedRules): LoadedRules {
-  cache = { loaded, at: Date.now() };
-  return loaded;
-}
-
-/** The rules in force (see the header). */
-export async function loadRules(env: RulesEnv): Promise<Rules> {
-  return (await loadRulesInfo(env)).rules;
+  if (current && JSON.stringify(current) === JSON.stringify(answer.rules)) return { status: "unchanged" };
+  try {
+    await saveD1Rules(env.DB, answer.rules);
+  } catch (err) {
+    console.error("[rules] could not write the D1 copy:", String(err).slice(0, 160));
+    return { status: "unreachable", error: "d1_write" };
+  }
+  console.log("[rules] copied the CSP rules into D1");
+  return { status: "copied" };
 }

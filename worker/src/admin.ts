@@ -7,7 +7,7 @@
  */
 import { buildReport, leadOutcome, type ReportLead } from "./report.ts";
 import { DEFAULT_RULES, normalizeRules, RULE_QUESTIONS, type Rules } from "./rules.ts";
-import { cacheSavedRules, cspRulesConfig, loadRulesInfo, type RulesEnv } from "./rules-source.ts";
+import { loadRules, resetRulesCache, saveD1Rules, syncRulesFromCsp, type RulesEnv, type RulesSync } from "./rules-source.ts";
 import { runOutcomeSync, type SyncEnv } from "./outcomes.ts";
 import { parseServiceAccount } from "./google.ts";
 import { buildAppointments, buildLeaderboard, type SalesLead } from "./sales.ts";
@@ -24,16 +24,6 @@ export type AdminEnv = SyncEnv & RulesEnv & {
 type Json = (data: unknown, status: number, headers: Record<string, string>) => Response;
 
 const SQL_NOW = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
-/** Save this funnel's D1 copy. Only reached while the CSP holds no rules (see the POST /admin/rules route). */
-async function saveRules(db: D1Database, raw: unknown): Promise<Rules> {
-  const rules = normalizeRules(raw);
-  await db.prepare(
-    `INSERT INTO settings (key, value, updated_at) VALUES ('rules', ?1, ${SQL_NOW})
-     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-  ).bind(JSON.stringify(rules)).run();
-  cacheSavedRules(rules);
-  return rules;
-}
 
 function safeEqual(a: string, b: string): boolean {
   const enc = new TextEncoder();
@@ -88,6 +78,22 @@ async function setOutcome(db: D1Database, id: number, body: Record<string, unkno
 }
 
 type LeadListRow = ReportLead & { id: number; created_at: string; name: string | null; city: string | null; closer_attended_source: string | null; phone_line_type: string | null };
+
+/** What the /admin/ Rules tab may do, from one CSP sync. Editable only while the CSP source is off or holds no rules. */
+function rulesTabState(sync: RulesSync): { source: "csp" | "funnel"; editable: boolean; notice: string | null } {
+  switch (sync.status) {
+    case "off":
+    case "csp_empty":
+      return { source: "funnel", editable: true, notice: null };
+    case "copied":
+    case "unchanged":
+      return { source: "csp", editable: false, notice: "These rules are edited on Lead Scoring in the CSP now." };
+    case "misconfigured":
+      return { source: "funnel", editable: false, notice: `The CSP rules link is switched on but not configured (${sync.error}).` };
+    case "unreachable":
+      return { source: "funnel", editable: false, notice: `Could not check the CSP's rules (${sync.error}). Try again in a minute.` };
+  }
+}
 
 export async function handleAdmin(request: Request, env: AdminEnv, path: string, cors: Record<string, string>, json: Json): Promise<Response> {
   const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
@@ -159,25 +165,23 @@ export async function handleAdmin(request: Request, env: AdminEnv, path: string,
   }
 
   if (request.method === "GET" && path === "/admin/rules") {
-    // The editor always reads the rules in force, uncached. `source` "csp" = they live on Lead Scoring in the CSP and
-    // this page only shows them; `editable` is false then, and while the CSP cannot be asked.
-    const info = await loadRulesInfo(env, { fresh: true });
-    const editable = !cspRulesConfig(env) || info.cspStored === false;
-    return json({ ok: true, rules: info.rules, source: info.origin, editable, questions: RULE_QUESTIONS, defaults: DEFAULT_RULES }, 200, cors);
+    // Ask the CSP first (it also copies its rules into D1), then show the D1 copy routing uses, uncached.
+    // `source` "csp" = the rules live on Lead Scoring in the CSP and this tab only shows them.
+    const sync = await syncRulesFromCsp(env);
+    resetRulesCache();
+    const rules = await loadRules(env);
+    return json({ ok: true, rules, ...rulesTabState(sync), questions: RULE_QUESTIONS, defaults: DEFAULT_RULES }, 200, cors);
   }
 
   if (request.method === "POST" && path === "/admin/rules") {
     const body = (await request.json().catch(() => null)) as { rules?: unknown } | null;
     if (!body || typeof body.rules !== "object" || body.rules === null) return json({ ok: false, error: "Bad request" }, 400, cors);
-    // Once the CSP holds rules, a save here would be ignored: refuse it. Refuse too while the CSP cannot be asked.
-    if (cspRulesConfig(env)) {
-      const info = await loadRulesInfo(env, { fresh: true });
-      if (info.cspStored !== false) {
-        const error = info.cspStored ? "These rules are edited on Lead Scoring in the CSP now." : "Could not check the CSP's rules. Try again in a minute.";
-        return json({ ok: false, error }, 409, cors);
-      }
-    }
-    return json({ ok: true, rules: await saveRules(env.DB, body.rules) }, 200, cors);
+    // A save here only sticks while the CSP holds no rules; otherwise the next sync would overwrite it. Refuse it.
+    const state = rulesTabState(await syncRulesFromCsp(env));
+    if (!state.editable) return json({ ok: false, error: state.notice }, 409, cors);
+    const rules = normalizeRules(body.rules);
+    await saveD1Rules(env.DB, rules);
+    return json({ ok: true, rules }, 200, cors);
   }
 
   const outcome = request.method === "POST" ? /^\/admin\/leads\/(\d+)\/outcome$/.exec(path) : null;
