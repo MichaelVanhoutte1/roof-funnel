@@ -91,7 +91,9 @@ function rulesTabState(sync: RulesSync): { source: "csp" | "funnel"; editable: b
     case "misconfigured":
       return { source: "funnel", editable: false, notice: `The CSP rules link is switched on but not configured (${sync.error}).` };
     case "unreachable":
-      return { source: "funnel", editable: false, notice: `Could not check the CSP's rules (${sync.error}). Try again in a minute.` };
+      return sync.error.startsWith("d1_")
+        ? { source: "funnel", editable: false, notice: `Could not ${sync.error === "d1_read" ? "read" : "write"} the funnel's own copy of the rules. Try again in a minute.` }
+        : { source: "funnel", editable: false, notice: `Could not check the CSP's rules (${sync.error}). Try again in a minute.` };
   }
 }
 

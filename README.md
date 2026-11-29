@@ -187,6 +187,9 @@ It calls the Worker's `/admin/*` endpoints (`worker/src/admin.ts`, bearer token,
   the rep who held that lead's call. Reps are GHL users (`setter_host`, `closer_host`, names cached in `settings.ghl_users`).
 - **Rules** (`rules.ts`, stored in D1 `settings.rules`): a disqualify switch per answer plus credit rules (minimum score,
   minimum financing offered, minimum income, no credit file, credit freeze). Defaults = only the "No" capital answer.
+  Edited on Lead Scoring in the roof CSP: with `CSP_RULES_ENABLED`, the 2-minute cron copies the CSP's rules into
+  `settings.rules` (`rules-source.ts`), and routing keeps reading D1 only. While the CSP holds no rules, this Rules tab
+  stays the editor; once it does, the tab is read-only.
   A disqualified lead is stored with `route = 'dq'` and `dq_reason` (`answer:<question>` / `credit:<rule>`) and never sees
   the calendar; it is not alerted in Slack, not synced to GHL and not sent as a "qualified" event.
 - **Credit rules** make the submit wait for the soft credit check (at most 10 s, `CREDIT_ROUTING_WAIT_MS`). A check that
