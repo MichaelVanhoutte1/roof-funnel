@@ -140,7 +140,7 @@
     var sales = api("/admin/sales" + q).catch(function (e) { if (e.unauthorized) throw e; return { error: e.message || "Could not load." }; });
     Promise.all([api("/admin/report" + q), api("/admin/leads" + q), api("/admin/rules"), sales])
       .then(function (r) {
-        state.report = r[0]; state.leads = r[1].leads; state.rules = r[2].rules; state.questions = r[2].questions; state.sales = r[3]; state.error = "";
+        state.report = r[0]; state.leads = r[1].leads; state.rules = r[2].rules; state.rulesSource = r[2].source; state.rulesEditable = r[2].editable !== false; state.rulesNotice = r[2].notice || ""; state.questions = r[2].questions; state.sales = r[3]; state.error = "";
       })
       .catch(function (e) {
         if (e.unauthorized) { state.busy = false; return renderLogin("That key was not accepted."); }
@@ -369,6 +369,14 @@
   function renderRules(box) {
     var rules = state.rules; if (!rules) return;
     var status = el("span", { class: "muted small", role: "status" });
+    if (!state.rulesEditable) {
+      box.appendChild(el("div", { class: "card" }, [
+        el("h2", { text: state.rulesSource === "csp" ? "These rules are edited in the CSP now" : "Rules can't be edited right now" }),
+        el("p", { class: "muted", text: state.rulesSource === "csp"
+          ? "The funnel uses the rules saved on Lead Scoring in the CSP (Rules section), copied here every two minutes. This page shows them read-only; change them there."
+          : state.rulesNotice }),
+      ]));
+    }
     box.appendChild(el("p", { class: "muted", text: "A lead that gives a disqualified answer, or breaks a credit rule, is still saved here but never sees the calendar. It gets a short \"we can't offer a session right now\" message instead." }));
     state.questions.forEach(function (q) {
       var card = el("div", { class: "card" }, [el("h2", { text: q.label })]);
@@ -389,6 +397,10 @@
       switchRow("Credit file is frozen", "Applies to both answers.", rules.credit.creditFreeze, function (on) { rules.credit.creditFreeze = on; }),
     ]));
 
+    if (!state.rulesEditable) {
+      box.querySelectorAll("input").forEach(function (i) { i.disabled = true; });
+      return;
+    }
     var save = el("button", { type: "button", class: "btn primary", text: "Save rules" });
     save.addEventListener("click", function () {
       var capital = state.questions.filter(function (q) { return q.key === "capital"; })[0];

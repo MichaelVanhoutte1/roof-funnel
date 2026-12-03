@@ -25,15 +25,17 @@ const post = (path: string, body: unknown) => new Request(`https://api.example.t
   body: JSON.stringify(body),
 });
 
-test("scheduled: the push cron runs the drain only (never the outcome sync); wrangler.toml switches it on to the prod CSP route only", async () => {
+test("scheduled: the push cron runs the drain and the rules sync (never the outcome sync); wrangler.toml switches both on to the prod CSP only", async () => {
   const { d1 } = realDb();
   const c = ctx();
   await worker.scheduled!({ cron: CSP_PUSH_CRON, scheduledTime: Date.now(), noRetry() {} } as ScheduledController, { DB: d1 } as never, c.ctx);
-  assert.equal(c.waits.length, 1);
+  assert.equal(c.waits.length, 2);
   assert.deepEqual(await c.waits[0], { sent: 0, synced: 0, failed: 0, skipped: "off" });
+  assert.deepEqual(await c.waits[1], { status: "off" });
   const toml = readFileSync(new URL("../wrangler.toml", import.meta.url), "utf8");
   assert.ok(toml.includes(`"${CSP_PUSH_CRON}"`), "the cron is in wrangler.toml verbatim");
   assert.match(toml, /^CSP_LEADS_PUSH_ENABLED = "true"$/m);
+  assert.match(toml, /^CSP_RULES_ENABLED = "true"$/m);
   assert.match(toml, /^CSP_LEADS_URL = "https:\/\/csp-api\.startroofrejuvenating\.com\/webhook\/funnel-leads"$/m);
 });
 
