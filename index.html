@@ -232,8 +232,10 @@ html,body{background-color:var(--bg)!important;background:var(--bg)!important;co
 </div>
 </section>
 
-<!-- ===== VIDEO SECTION — VIDALYTICS VSL HOOK TEST (2026-11-19) =====
-     Each visitor is randomly given one option and keeps it on later visits (localStorage "vsl_test_v1").
+<!-- ===== VIDEO SECTION — VIDALYTICS VSL HOOK TEST (2026-11-19; narrowed 2026-12-04) =====
+     Each visitor is randomly given one LIVE option and keeps it on later visits (localStorage "vsl_test_v1").
+     Since 2026-12-04 only Control and Hook 3 are live, 50/50: a visitor stored on hook1/2/4 is re-drawn between
+     the two. The retired hooks stay in ARMS so ?vsl= previews and the report labels keep working.
      Phones (< 768px wide) get the vertical cut, everything else the horizontal one; the control only has a
      horizontal cut. The pick is sent with the survey (tracking.vsl_hook / vsl_cut) and reported on /admin/.
      Preview one option without changing your own assignment: ?vsl=hook2 (or control) and optionally &cut=vertical. -->
@@ -249,12 +251,13 @@ html,body{background-color:var(--bg)!important;background:var(--bg)!important;co
       hook3: { h: "BVVinhzrAqnvaNqp", v: "xKa5ggCE1UXOXD_U" },
       hook4: { h: "NzvAdsRYp9_itNql", v: "OLGjmjxD6hoIhNR1" }
     };
-    var KEY = "vsl_test_v1", names = Object.keys(ARMS), hook = null, preview = false;
+    var LIVE = ["control", "hook3"];
+    var KEY = "vsl_test_v1", hook = null, preview = false;
     var q = new URLSearchParams(window.location.search);
     if (ARMS[q.get("vsl")]) { hook = q.get("vsl"); preview = true; }
     if (!hook) { try { hook = localStorage.getItem(KEY); } catch (e) {} }
-    if (!ARMS[hook]) {
-      hook = names[Math.floor(Math.random() * names.length)];
+    if (!preview && LIVE.indexOf(hook) < 0) {
+      hook = LIVE[Math.floor(Math.random() * LIVE.length)];
       try { localStorage.setItem(KEY, hook); } catch (e) {}
     }
     var arm = ARMS[hook];
