@@ -3,17 +3,17 @@
  * A lead is disqualified when any answer it gave is switched on here, or when its soft credit check
  * result breaks a credit rule. Disqualified leads are stored like everyone else but never see the calendar.
  *
- * Credit rules come in two columns, one per capital answer: "cash" (has $20k now) and "financing". Michael's reading
+ * Credit rules come in two columns, one per capital answer: "cash" (has the money now) and "financing". Michael's reading
  * of the data (2026-11-10): people who claim cash with a sub-580 score are lying, people who need financing but are
  * offered under $10k cannot buy — so each answer needs its own floor.
  */
-import { BUSINESS_OWNER_OPTIONS, CAPITAL_DQ_VALUE, CAPITAL_OPTIONS, TIMELINE_OPTIONS } from "./validation.ts";
+import { ACCEPTED_CAPITAL_ANSWERS, BUSINESS_OWNER_OPTIONS, CAPITAL_DQ_VALUE, CAPITAL_OPTIONS, TIMELINE_OPTIONS } from "./validation.ts";
 import type { CreditReport } from "./simplecheck.ts";
 
 export const RULE_QUESTIONS = [
   { key: "timeline", label: "How soon are you planning to become a dealer?", options: TIMELINE_OPTIONS },
   { key: "business_owner", label: "Business owner, or looking to start one?", options: BUSINESS_OWNER_OPTIONS },
-  { key: "capital", label: "$20,000 in accessible capital?", options: CAPITAL_OPTIONS },
+  { key: "capital", label: "$25,000 in accessible capital?", options: CAPITAL_OPTIONS },
 ] as const;
 
 export type QuestionKey = (typeof RULE_QUESTIONS)[number]["key"];
@@ -104,7 +104,7 @@ export function answerDqReason(rules: Rules, a: Answers): string | null {
 
 /** Qualified on the answers so far: the capital question has a real answer and nothing given is disqualifying. */
 export function answersQualify(rules: Rules, a: Answers): boolean {
-  return !!a.capital && (CAPITAL_OPTIONS as readonly string[]).includes(a.capital) && answerDqReason(rules, a) === null;
+  return !!a.capital && ACCEPTED_CAPITAL_ANSWERS.includes(a.capital) && answerDqReason(rules, a) === null;
 }
 
 /** Which credit column a lead's capital answer falls under; null when it is not a "Yes" answer. */

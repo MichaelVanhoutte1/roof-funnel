@@ -347,7 +347,7 @@ const SEGMENTS: SegmentDef[] = [
     key: "vsl_cut", title: "VSL hook by video cut", of: vslCutLabel,
     order: [...VSL_ORDER.flatMap((h) => [`${h} · vertical (phone)`, `${h} · horizontal`]), BEFORE_VSL_TEST],
   },
-  { key: "capital", title: "$20,000 in accessible capital?", of: (l) => l.capital ?? NOT_ANSWERED },
+  { key: "capital", title: "$25,000 in accessible capital?", of: (l) => l.capital ?? NOT_ANSWERED },
   { key: "timeline", title: "How soon are you planning to become a dealer?", of: (l) => l.timeline ?? NOT_ANSWERED, order: ["Right away", "Within 30 days", "More than 30 days"] },
   { key: "business_owner", title: "Business owner, or looking to start one?", of: (l) => l.business_owner ?? NOT_ANSWERED },
   { key: "credit_score", title: "Credit score", of: scoreBand, order: ["700+", "660–699", "620–659", "580–619", "Under 580", "No credit file", "Not checked"] },

@@ -11,7 +11,7 @@ import {
 const good = {
   timeline: "Right away",
   business_owner: "I own a business",
-  capital: "Yes, I have $20,000+ available right now.",
+  capital: "Yes, I have $25,000+ available right now.",
   city: "Tampa, FL",
   name: "Marcus Thompson",
   phone: "(813) 462-7731",
@@ -75,4 +75,13 @@ test("partial: phone only is enough, junk name ghosts", () => {
   assert.deepEqual(classifyPartialSubmission({ phone: "8134627731" }), { outcome: "process" });
   assert.equal(classifyPartialSubmission({ phone: "8134627731", name: "hello" }).outcome, "ghost");
   assert.equal(classifyPartialSubmission({ phone: "8134627731", timeline: "Nope" }).outcome, "reject");
+});
+
+test("the retired $20,000 cash answer is still accepted (a survey page loaded before 2026-12-04)", () => {
+  assert.deepEqual(classifyFullSubmission({ ...good, capital: "Yes, I have $20,000+ available right now." }), { outcome: "process" });
+});
+
+test("a partial save with the retired $20,000 cash answer is still accepted", () => {
+  assert.equal(classifyPartialSubmission({ ...good, capital: "Yes, I have $20,000+ available right now." }).outcome, "process");
+  assert.equal(classifyPartialSubmission({ ...good, capital: "Yes, I have $25,000+ available right now." }).outcome, "process");
 });
