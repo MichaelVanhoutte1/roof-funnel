@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { answerDqReason, answersQualify, bestOfferAmount, capitalKind, creditDqReason, creditRulesApply, DEFAULT_RULES, normalizeRules, parseMoney, publicDqKind, type Rules } from "../src/rules.ts";
 import type { CreditReport } from "../src/simplecheck.ts";
 
-const YES_CASH = "Yes, I have $20,000+ available right now.";
+const YES_CASH = "Yes, I have $25,000+ available right now.";
+const OLD_CASH = "Yes, I have $20,000+ available right now."; // asked until 2026-12-04
 const YES_FIN = "Yes, I will use financing.";
 const NO = "No, I do not qualify to book a call.";
 const report = (over: Partial<CreditReport> = {}): CreditReport => ({
@@ -110,4 +111,10 @@ test("money parsing and the visitor-facing reason", () => {
   assert.equal(publicDqKind("answer:capital"), "capital");
   assert.equal(publicDqKind("credit:min_score"), "other");
   assert.equal(publicDqKind("answer:timeline"), "other");
+});
+
+test("the retired $20,000 cash answer still qualifies, as cash (a survey page loaded before 2026-12-04)", () => {
+  assert.equal(answersQualify(DEFAULT_RULES, { capital: OLD_CASH }), true);
+  assert.equal(capitalKind(OLD_CASH), "cash");
+  assert.equal(capitalKind(YES_CASH), "cash");
 });

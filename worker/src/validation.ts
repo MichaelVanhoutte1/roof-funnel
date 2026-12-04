@@ -11,10 +11,17 @@ const US_CANADA_COUNTRIES = new Set<CountryCode>(["US", "CA", "PR", "VI", "GU", 
 export const TIMELINE_OPTIONS = ["Right away", "Within 30 days", "More than 30 days"] as const;
 export const BUSINESS_OWNER_OPTIONS = ["I own a business", "I want to start one"] as const;
 export const CAPITAL_OPTIONS = [
-  "Yes, I have $20,000+ available right now.",
+  "Yes, I have $25,000+ available right now.",
   "Yes, I will use financing.",
   "No, I do not qualify to book a call.",
 ] as const;
+/**
+ * The cash answer asked until 2026-12-04 ($20,000; Michael then asked for $25,000, the packages start at $27,500). Still
+ * accepted, as a cash answer, from a survey page a visitor loaded before the change.
+ */
+export const LEGACY_CASH_ANSWER = "Yes, I have $20,000+ available right now.";
+/** Every capital answer a submission may carry: the three asked today and the retired cash one. */
+export const ACCEPTED_CAPITAL_ANSWERS: readonly string[] = [...CAPITAL_OPTIONS, LEGACY_CASH_ANSWER];
 /** The one answer that routes to "not a fit" instead of the calendar. */
 export const CAPITAL_DQ_VALUE: (typeof CAPITAL_OPTIONS)[number] = "No, I do not qualify to book a call.";
 
@@ -348,7 +355,7 @@ export function classifyFullSubmission(input: LeadInput, cfg: FakeLeadConfig = {
   if (!oneOf(input.timeline, TIMELINE_OPTIONS)) return { outcome: "reject", error: "Please tell us how soon you plan to start." };
   if (!oneOf(input.business_owner, BUSINESS_OWNER_OPTIONS))
     return { outcome: "reject", error: "Please tell us whether you own a business." };
-  if (!oneOf(input.capital, CAPITAL_OPTIONS)) return { outcome: "reject", error: "Please answer the capital question." };
+  if (!oneOf(input.capital, ACCEPTED_CAPITAL_ANSWERS)) return { outcome: "reject", error: "Please answer the capital question." };
   const city = (input.city ?? "").trim();
   if (!city) return { outcome: "reject", error: "Please enter your city." };
   const name = (input.name ?? "").trim();
@@ -376,7 +383,7 @@ export function classifyPartialSubmission(input: LeadInput, cfg: FakeLeadConfig 
   if (input.timeline && !oneOf(input.timeline, TIMELINE_OPTIONS)) return { outcome: "reject", error: "Invalid timeline." };
   if (input.business_owner && !oneOf(input.business_owner, BUSINESS_OWNER_OPTIONS))
     return { outcome: "reject", error: "Invalid business owner answer." };
-  if (input.capital && !oneOf(input.capital, CAPITAL_OPTIONS)) return { outcome: "reject", error: "Invalid capital answer." };
+  if (input.capital && !oneOf(input.capital, ACCEPTED_CAPITAL_ANSWERS)) return { outcome: "reject", error: "Invalid capital answer." };
   const name = (input.name ?? "").trim();
   const city = (input.city ?? "").trim();
   if (name && isObviousFakeText(name)) return { outcome: "ghost", reason: "fake_name" };

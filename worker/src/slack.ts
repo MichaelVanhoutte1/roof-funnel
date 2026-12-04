@@ -17,7 +17,7 @@ export function leadAlertMessage(l: AlertLead): Record<string, unknown> {
   const phone = prettyPhone(l.phone);
   const status = l.partial ? "⚠️ Left after entering phone — call now" : "✅ Completed the application";
   const lines = [
-    ["How soon", l.timeline], ["Business owner", l.business_owner], ["$20K capital", l.capital], ["City", l.city],
+    ["How soon", l.timeline], ["Business owner", l.business_owner], ["Capital", l.capital], ["City", l.city],
   ].filter(([, v]) => v).map(([k, v]) => `*${k}:* ${esc(String(v))}`).join("\n");
   const src = [l.source, l.campaign].filter(Boolean).join(" · ");
   return {
