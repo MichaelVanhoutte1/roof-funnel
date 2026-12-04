@@ -261,7 +261,7 @@
     if (l.credit_status !== "success") return el("span", { class: "muted", text: l.credit_status ? "No result" : "–" });
     return el("span", { text: (l.credit_score == null ? "No file" : String(l.credit_score)) + (l.credit_offer ? " · " + l.credit_offer : "") });
   }
-  function shortCapital(v) { return !v ? "–" : /financing/i.test(v) ? "Financing" : /^Yes/.test(v) ? "Has $20k" : "No capital"; }
+  function shortCapital(v) { return !v ? "–" : /financing/i.test(v) ? "Financing" : /^Yes/.test(v) ? "Has the money" : "No capital"; }
   /* Carrier lookup of the phone (Twilio): only the types worth a second look get a pill. */
   function lineTypePill(t) {
     if (t === "fixedVoip" || t === "nonFixedVoip") return pill("VoIP number", "warn");
@@ -390,7 +390,7 @@
       el("h2", { text: "Credit check" }),
       el("p", { class: "muted small", text: "Each capital answer has its own floors. A lead below a floor in its column is disqualified; an empty field is off. With any rule on, the check starts as soon as the phone is entered and routing waits for it (10 seconds at most); if the check cannot run or does not answer in time, the lead is let through. \"Minimum financing offered\" is the largest loan SimpleCheck's lender model would approve — nothing offered counts as $0. People with no credit file are the switch below." }),
       el("div", { class: "credit-cols" }, [
-        creditColumn("cash", "Said they have the $20,000", "Yes, I have $20,000+ available right now."),
+        creditColumn("cash", "Said they have the $25,000", "Yes, I have $25,000+ available right now. (or $20,000+ before Dec 4)"),
         creditColumn("financing", "Said they will use financing", "Yes, I will use financing."),
       ]),
       switchRow("No credit file found", "The check ran but could not find a credit file for the person. Applies to both answers.", rules.credit.noScore, function (on) { rules.credit.noScore = on; }),

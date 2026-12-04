@@ -27,8 +27,8 @@
     { key: "business_owner", type: "choice", q: "Are you currently a business owner or looking to start one?",
       options: ["I own a business", "I want to start one"], aria: "Business owner" },
     { key: "capital", type: "choice",
-      q: "To launch a roof rejuvenation business properly, you must have a minimum of $20,000 in accessible capital. Do you currently have this available?",
-      options: ["Yes, I have $20,000+ available right now.", "Yes, I will use financing.", "No, I do not qualify to book a call."], aria: "Capital" },
+      q: "To launch a roof rejuvenation business properly, you must have a minimum of $25,000 in accessible capital. Do you currently have this available?",
+      options: ["Yes, I have $25,000+ available right now.", "Yes, I will use financing.", "No, I do not qualify to book a call."], aria: "Capital" },
     { key: "name", type: "text", q: "What is your full name?", placeholder: "First and last name", autocomplete: "name", aria: "Your name" },
     { key: "email", type: "email", q: "What is your email?", placeholder: "you@example.com", autocomplete: "email", aria: "Your email" },
     { key: "phone", type: "tel", q: "What is your personal phone number?", placeholder: "(555) 123-4567", autocomplete: "tel-national", aria: "Your mobile phone" },
@@ -539,7 +539,7 @@
     if (kind === "dq") {
       panel.appendChild(el("div", { class: "sv-panel-icon", text: "🙏" }));
       panel.appendChild(el("h3", { text: "Thanks for your honesty" + (firstName(c) ? ", " + firstName(c) : "") + "." }));
-      panel.appendChild(el("p", { html: "Our dealer program requires a minimum of <strong>$20,000 in accessible capital</strong>, so a strategy session wouldn't be a good use of your time right now. When that changes, come back and apply again — we'd love to talk." }));
+      panel.appendChild(el("p", { html: "Our dealer program requires a minimum of <strong>$25,000 in accessible capital</strong>, so a strategy session wouldn't be a good use of your time right now. When that changes, come back and apply again — we'd love to talk." }));
     } else if (kind === "nofit") {
       /* Turned away by another rule (an answer or the pre-qualification): one neutral message, no reason given. */
       panel.appendChild(el("div", { class: "sv-panel-icon", text: "🙏" }));
