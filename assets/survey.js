@@ -599,12 +599,24 @@
     return out;
   }
 
+  /**
+   * The lead's free times: POST /slots with the phone (the API books in the CSP for this lead when it is switched on).
+   * An API from before POST /slots existed answers 404 / 405; it then gets the GET it has always answered.
+   */
+  function fetchSlots(c, start, end, tz) {
+    return fetch(API + "/slots", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ phone: c.phone, start: start, end: end, tz: tz }) })
+      .then(function (r) {
+        if (r.status !== 404 && r.status !== 405) return r;
+        return fetch(API + "/slots?start=" + start + "&end=" + end + "&tz=" + encodeURIComponent(tz));
+      });
+  }
+
   function startBooking(c) {
     if (PREVIEW) { var n = new Date(); return renderBooking(c, browserTz(), { y: n.getFullYear(), m: n.getMonth(), dates: previewSlots(n.getFullYear(), n.getMonth()), preview: true }); }
     if (!API) { return CALENDAR_URL ? showCalendar(c) : showPanel("thanks", c); }
     var tz = browserTz();
     var now = new Date();
-    fetch(API + "/slots?start=" + ymd(now.getFullYear(), now.getMonth(), 1) + "&end=" + ymd(now.getFullYear(), now.getMonth(), new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate()) + "&tz=" + encodeURIComponent(tz))
+    fetchSlots(c, ymd(now.getFullYear(), now.getMonth(), 1), ymd(now.getFullYear(), now.getMonth(), new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate()), tz)
       .then(function (r) { return r.json(); })
       .then(function (d) {
         if (d && d.ok && d.configured) renderBooking(c, tz, { y: now.getFullYear(), m: now.getMonth(), dates: d.dates || {} });
@@ -706,7 +718,7 @@
       if (cache[key]) { apply(cache[key]); return; }
       if (first.preview) { cache[key] = previewSlots(st.y, st.m); apply(cache[key]); return; }
       st.loading = true; grid.classList.add("is-loading");
-      fetch(API + "/slots?start=" + ymd(st.y, st.m, 1) + "&end=" + ymd(st.y, st.m, new Date(st.y, st.m + 1, 0).getDate()) + "&tz=" + encodeURIComponent(st.tz))
+      fetchSlots(c, ymd(st.y, st.m, 1), ymd(st.y, st.m, new Date(st.y, st.m + 1, 0).getDate()), st.tz)
         .then(function (r) { return r.json(); })
         .then(function (d) { cache[key] = (d && d.ok && d.dates) || {}; apply(cache[key]); })
         .catch(function () { apply({}); err.textContent = "Could not load availability. Please try again."; })

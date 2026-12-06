@@ -63,6 +63,12 @@ CSP_LEADS_URL = "https://csp-api.startroofrejuvenating.com/webhook/funnel-leads"
 # in charge; once it holds rules, the /admin/ tab is read-only.
 CSP_RULES_ENABLED = "true"
 
+# Booking in the roof CSP (worker/src/csp-booking.ts; CSP sprint roof-sales-off-ghl, Phase 11): "true" = the calendar step
+# reads the lead's free times from, and books in, the CSP (signed POST /webhook/funnel/booking/{slots,book} on the
+# CSP_LEADS_URL host, same FUNNEL_LEADS_SECRET); unset or anything else = GHL exactly as before. Stays off until the CSP
+# flips the funnel's calendar (Phase 13).
+# CSP_FUNNEL_BOOKING_ENABLED = "true"
+
 # 1. Outcome sync (GHL pipeline, setter call log, closer appointments, Fathom / Google Meet attendance) on the half hour.
 # 2. Cortana stage milestones every ten minutes in between (never the same minute: each run has its own subrequest
 #    budget). The second expression is matched verbatim in index.ts (CORTANA_CRON) — change both together.

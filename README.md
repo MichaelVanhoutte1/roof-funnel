@@ -226,7 +226,8 @@ It calls the Worker's `/admin/*` endpoints (`worker/src/admin.ts`, bearer token,
 
 ## Native booking step
 
-After a qualified submit the widget calls `GET /slots` on the Worker. When `GHL_PIT`, `GHL_LOCATION_ID`
+After a qualified submit the widget calls `POST /slots` (with the lead's phone; an older Worker gets `GET /slots`) on
+the Worker. When `GHL_PIT`, `GHL_LOCATION_ID`
 and `GHL_CALENDAR_ID` are set, it renders its own calendar (month grid, time list, time-zone picker)
 from GHL's free-slots API and books through `POST /book`, which upserts the contact, creates the
 appointment on the calendar, stores the appointment on the lead row and redirects to
@@ -235,6 +236,15 @@ Add To Calendar button reads. Until those three values exist, `/slots` answers `
 and the widget falls back to the `data-calendar` GHL widget URL, or the thanks panel if that is
 empty too. Set them with `npx wrangler secret put GHL_PIT` and the two ids in `wrangler.toml`
 (or as secrets), then `npm run deploy`.
+
+**Booking in the roof CSP** (`worker/src/csp-booking.ts`, CSP sprint `roof-sales-off-ghl` Phase 11, off by default):
+with `CSP_FUNNEL_BOOKING_ENABLED = "true"`, `POST /slots` and `POST /book` keep every check above (a completed
+application routed to the calendar, the credit rule re-checked, the IP rate limit) and then read the lead's free times
+from, and book in, the CSP over its signed `POST /webhook/funnel/booking/{slots,book}` (the `CSP_LEADS_URL` host,
+`FUNNEL_LEADS_SECRET`). The lead's GHL contact id is still sent (made by the usual upsert when the row has none) so the
+CSP finds or creates the same contact. The booking lands on the lead row exactly like a GHL one (setter or closer columns
+by the configured calendar, the Meet code for a closer call), then the CSP push and Cortana's step follow. `GET /slots`
+answers 409 "refresh" in that mode (a page from before it has no phone to send).
 
 ## What is real vs. placeholder
 

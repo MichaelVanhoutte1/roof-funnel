@@ -41,6 +41,7 @@ import { loadRules, syncRulesFromCsp } from "./rules-source.ts";
 import { runOutcomeSync } from "./outcomes.ts";
 import { ABANDONED_CRON, clearAbandonedTag, syncAbandoned } from "./abandoned.ts";
 import { CSP_PUSH_CRON, drainPending, pushOne } from "./csp-push.ts";
+import { cspBook, cspBookMessage, cspBookingSetup, cspSlots, type CspBookingCfg, type CspLead } from "./csp-booking.ts";
 import { eventPayload, MILESTONE_COLUMNS, milestonePayload, relayEvent, relayMilestones, sendMilestoneOnce, webhookMap, type MilestoneRow, type Tracking } from "./cortana.ts";
 import { booksCloser, createAppointment, freeSlots, slotDurationMinutes, updateContactCredit, upsertSurveyContact, type ContactsConfig, type GhlConfig } from "./ghl.ts";
 
@@ -93,6 +94,8 @@ export interface Env {
   FUNNEL_LEADS_SECRET?: string;
   /** "true" = the disqualify rules come from Lead Scoring in the CSP (rules-source.ts); else this funnel's D1 copy. */
   CSP_RULES_ENABLED?: string;
+  /** "true" = the calendar step reads its free times from, and books in, the roof CSP (csp-booking.ts); else GHL. */
+  CSP_FUNNEL_BOOKING_ENABLED?: string;
 }
 
 const HONEYPOT_FIELD = "contact_fax";
@@ -1080,26 +1083,21 @@ function validTz(tz: string | null): string | null {
   try { new Intl.DateTimeFormat("en-US", { timeZone: tz }); return tz; } catch { return null; }
 }
 
-/** GET /slots?start=YYYY-MM-DD&end=YYYY-MM-DD&tz=IANA → { ok, configured, dates: { "YYYY-MM-DD": [iso…] } } */
-async function handleSlots(request: Request, env: Env): Promise<Response> {
-  const cors = corsHeaders(request, env);
-  if (!originAllowed(request, env)) return json({ ok: false, error: "Forbidden" }, 403, cors);
-  const cfg = ghlConfig(env);
-  if (!cfg) return json({ ok: true, configured: false, dates: {} }, 200, cors);
-  const url = new URL(request.url);
-  const start = url.searchParams.get("start") ?? "";
-  const end = url.searchParams.get("end") ?? "";
-  const tz = validTz(url.searchParams.get("tz")) ?? "America/New_York";
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(start) || !/^\d{4}-\d{2}-\d{2}$/.test(end)) {
-    return json({ ok: false, error: "start and end must be YYYY-MM-DD" }, 400, cors);
-  }
+/** A slots range from two YYYY-MM-DD days (1–62 days), or the visitor's error. */
+function slotsRange(start: string, end: string): { startMs: number; endMs: number } | { error: string } {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(start) || !/^\d{4}-\d{2}-\d{2}$/.test(end)) return { error: "start and end must be YYYY-MM-DD" };
   const startMs = Date.parse(start + "T00:00:00Z");
   const endMs = Date.parse(end + "T23:59:59Z");
-  if (!(endMs > startMs) || endMs - startMs > MAX_RANGE_DAYS * 86_400_000) {
-    return json({ ok: false, error: "Range must be 1–62 days" }, 400, cors);
-  }
+  if (!(endMs > startMs) || endMs - startMs > MAX_RANGE_DAYS * 86_400_000) return { error: "Range must be 1–62 days" };
+  return { startMs, endMs };
+}
+
+/** The GHL calendar's free slots (the booking calendar), as GET /slots has always answered them. */
+async function ghlSlotsResponse(env: Env, cors: Record<string, string>, range: { startMs: number; endMs: number }, tz: string): Promise<Response> {
+  const cfg = ghlConfig(env);
+  if (!cfg) return json({ ok: true, configured: false, dates: {} }, 200, cors);
   try {
-    const dates = await freeSlots(cfg, Math.max(startMs, Date.now()), endMs, tz);
+    const dates = await freeSlots(cfg, Math.max(range.startMs, Date.now()), range.endMs, tz);
     return json({ ok: true, configured: true, tz, dates }, 200, { ...cors, "Cache-Control": "no-store" });
   } catch (err) {
     console.error("[slots] GHL error:", String(err).slice(0, 300));
@@ -1107,14 +1105,99 @@ async function handleSlots(request: Request, env: Env): Promise<Response> {
   }
 }
 
+/**
+ * GET /slots?start=YYYY-MM-DD&end=YYYY-MM-DD&tz=IANA → { ok, configured, dates: { "YYYY-MM-DD": [iso…] } }.
+ * Booking in the CSP needs the lead (POST /slots): a page from before that switch is asked to reload.
+ */
+async function handleSlots(request: Request, env: Env): Promise<Response> {
+  const cors = corsHeaders(request, env);
+  if (!originAllowed(request, env)) return json({ ok: false, error: "Forbidden" }, 403, cors);
+  const url = new URL(request.url);
+  const range = slotsRange(url.searchParams.get("start") ?? "", url.searchParams.get("end") ?? "");
+  if ("error" in range) return json({ ok: false, error: range.error }, 400, cors);
+  const tz = validTz(url.searchParams.get("tz")) ?? "America/New_York";
+  if ("cfg" in cspBookingSetup(env)) return json({ ok: false, error: "Please refresh the page to see the latest times." }, 409, cors);
+  return ghlSlotsResponse(env, cors, range, tz);
+}
+
+/** POST /slots { phone, start, end, tz } → the lead's own free times in the CSP; with CSP booking off, as GET /slots. */
+async function handleSlotsPost(request: Request, env: Env): Promise<Response> {
+  const cors = corsHeaders(request, env);
+  if (!originAllowed(request, env)) return json({ ok: false, error: "Forbidden" }, 403, cors);
+  const body = (await readBody(request)) as { phone?: unknown; start?: unknown; end?: unknown; tz?: unknown } | null;
+  if (!body) return json({ ok: false, error: "Bad request" }, 400, cors);
+  const range = slotsRange(str(body.start, 10) ?? "", str(body.end, 10) ?? "");
+  if ("error" in range) return json({ ok: false, error: range.error }, 400, cors);
+  const tz = validTz(str(body.tz, 64) ?? null) ?? "America/New_York";
+  const csp = cspBookingSetup(env);
+  if ("off" in csp) {
+    if (csp.off !== "off") console.error("[slots] CSP booking switched on but not configured:", csp.off);
+    return ghlSlotsResponse(env, cors, range, tz);
+  }
+  if (await rateLimited(env, clientIp(request))) return json({ ok: false, error: "Too many requests. Please wait a moment." }, 429, cors);
+  const digits = normalizePhoneDigits10(str(body.phone, 40));
+  const lead = digits ? await calendarLead(env, `+1${digits}`) : null;
+  if (!lead) return json({ ok: false, error: "Please complete the application first." }, 400, cors);
+  const ghlId = await ghlContactFor(env, lead, tz);
+  const r = await cspSlots(csp.cfg, cspLeadOf(env, lead, ghlId), new Date(Math.max(range.startMs, Date.now())).toISOString(), new Date(range.endMs).toISOString(), tz);
+  if (!r.ok) {
+    console.error("[slots] CSP answer for lead", lead.id, r.error);
+    return json({ ok: false, error: "Could not load availability. Please try again." }, r.refusal === "unavailable" ? 503 : 502, cors);
+  }
+  return json({ ok: true, configured: true, tz, dates: r.dates }, 200, { ...cors, "Cache-Control": "no-store" });
+}
+
+type CalendarLead = {
+  id: number; phone: string; name: string | null; email: string | null; city: string | null; timeline: string | null;
+  business_owner: string | null; capital: string | null; route: string | null; ghl_contact_id: string | null;
+};
+
+/** The newest completed application from this phone, when it was routed to the calendar. */
+async function calendarLead(env: Env, phone: string): Promise<CalendarLead | null> {
+  const lead = await env.DB.prepare(
+    "SELECT id, phone, name, email, city, timeline, business_owner, capital, route, ghl_contact_id FROM leads WHERE phone = ?1 AND status = 'full' ORDER BY id DESC LIMIT 1",
+  ).bind(phone).first<CalendarLead>();
+  return lead && lead.route === "calendar" ? lead : null;
+}
+
+/** The lead's GHL contact id: the stored one, else the upsert booking has always made (null when GHL is not set up). */
+async function ghlContactFor(env: Env, lead: CalendarLead, tz: string): Promise<string | null> {
+  if (lead.ghl_contact_id) return lead.ghl_contact_id;
+  const cfg = ghlConfig(env);
+  if (!cfg) return null;
+  try {
+    const id = await upsertSurveyContact(cfg, {
+      name: lead.name, email: lead.email, phone: lead.phone, timezone: tz, city: lead.city,
+      timeline: lead.timeline, business_owner: lead.business_owner, capital: lead.capital, qualified: true,
+    });
+    await env.DB.prepare("UPDATE leads SET ghl_contact_id = ?1 WHERE id = ?2").bind(id, lead.id).run();
+    return id;
+  } catch (err) {
+    console.error("[book] GHL contact upsert failed for lead", lead.id, String(err).slice(0, 160));
+    return null;
+  }
+}
+
+/** The lead as the CSP books them; the funnel's calendar decides the call (setter, else closer). */
+function cspLeadOf(env: Env, lead: CalendarLead, ghlId: string | null): CspLead {
+  return {
+    phone: lead.phone, email: lead.email, name: lead.name, ghl_contact_id: ghlId,
+    kind: booksCloser(env.GHL_CALENDAR_ID, env.GHL_BOOKING_CALENDAR_ID) ? "closer" : "setter",
+  };
+}
+
 type BookBody = { lead_id?: number; phone?: string; email?: string; name?: string; city?: string; start?: string; tz?: string };
 
-/** POST /book { lead_id, phone, start (ISO from /slots), tz } → creates the GHL appointment for the stored lead. */
+/**
+ * POST /book { lead_id, phone, start (ISO from /slots), tz } → books the stored lead's call: in the CSP when
+ * CSP_FUNNEL_BOOKING_ENABLED is on (csp-booking.ts), else the GHL appointment as always.
+ */
 async function handleBook(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   const cors = corsHeaders(request, env);
   if (!originAllowed(request, env)) return json({ ok: false, error: "Forbidden" }, 403, cors);
+  const csp = cspBookingSetup(env);
   const cfg = ghlConfig(env);
-  if (!cfg) return json({ ok: false, error: "Booking is not configured yet." }, 503, cors);
+  if (!cfg && !("cfg" in csp)) return json({ ok: false, error: "Booking is not configured yet." }, 503, cors);
   const body = (await readBody(request)) as BookBody | null;
   if (!body) return json({ ok: false, error: "Bad request" }, 400, cors);
   const ip = clientIp(request);
@@ -1129,10 +1212,8 @@ async function handleBook(request: Request, env: Env, ctx: ExecutionContext): Pr
   const phone = `+1${digits}`;
 
   // The slot must belong to a lead this API stored (a completed, qualified survey).
-  const lead = await env.DB.prepare(
-    "SELECT id, name, email, city, timeline, business_owner, capital, route FROM leads WHERE phone = ?1 AND status = 'full' ORDER BY id DESC LIMIT 1",
-  ).bind(phone).first<{ id: number; name: string | null; email: string | null; city: string | null; timeline: string | null; business_owner: string | null; capital: string | null; route: string | null }>();
-  if (!lead || lead.route !== "calendar") return json({ ok: false, error: "Please complete the application first." }, 400, cors);
+  const lead = await calendarLead(env, phone);
+  if (!lead) return json({ ok: false, error: "Please complete the application first." }, 400, cors);
 
   // A credit rule can be broken by a result that arrived after routing (a slow check let the lead through).
   // Judge what is on the row once more before a call is booked. If this cannot be read, booking goes ahead.
@@ -1154,6 +1235,9 @@ async function handleBook(request: Request, env: Env, ctx: ExecutionContext): Pr
     console.error("[book] credit rule check failed for lead", lead.id, String(err).slice(0, 160));
   }
 
+  if ("cfg" in csp) return bookInCsp(env, ctx, cors, csp.cfg, lead, startMs, tz);
+  if (csp.off !== "off") console.error("[book] CSP booking switched on but not configured:", csp.off);
+  if (!cfg) return json({ ok: false, error: "Booking is not configured yet." }, 503, cors);
   try {
     const minutes = await slotDurationMinutes(cfg);
     const endMs = startMs + minutes * 60_000;
@@ -1167,28 +1251,10 @@ async function handleBook(request: Request, env: Env, ctx: ExecutionContext): Pr
       contactId, startTime: new Date(startMs).toISOString(), endTime: new Date(endMs).toISOString(), title,
     });
     const closer = booksCloser(env.GHL_CALENDAR_ID, env.GHL_BOOKING_CALENDAR_ID);
-    // A closer-calendar booking is the lead's closer call: it goes in the closer columns (the outcome sync then fills
-    // the Meet code and host from GHL), and the setter columns stay empty because there is no setter call.
-    await env.DB.prepare(
-      closer
-        ? `UPDATE leads SET closer_appointment_id = ?1, closer_start = ?2, closer_status = 'confirmed', appointment_tz = ?4, ghl_contact_id = ?5,
-             closer_attended = NULL, closer_attended_source = NULL, closer_minutes = NULL, closer_checked_at = NULL,
-             booked_at = ${SQL_NOW}, updated_at = ${SQL_NOW} WHERE id = ?6`
-        : `UPDATE leads SET appointment_id = ?1, appointment_start = ?2, appointment_end = ?3, appointment_tz = ?4, ghl_contact_id = ?5,
-             booked_at = ${SQL_NOW}, updated_at = ${SQL_NOW} WHERE id = ?6`,
-    ).bind(appointmentId, new Date(startMs).toISOString(), new Date(endMs).toISOString(), tz, contactId, lead.id).run();
+    await recordBooking(env, ctx, lead.id, {
+      closer, appointmentId, startIso: new Date(startMs).toISOString(), endIso: new Date(endMs).toISOString(), tz, ghlContactId: contactId,
+    });
     console.log("[book] appointment", appointmentId, closer ? "(closer)" : "(setter)", "lead", lead.id, maskName(lead.name), maskPhone(phone), start, tz);
-    ctx.waitUntil(pushOne(env, "lead", "id", lead.id));
-    // Cortana's matching stage step, straight away (the cron pass would catch it later anyway).
-    const milestone = closer ? "closer_booked" : "setter_self_booked";
-    if (webhookMap(env.CORTANA_WEBHOOKS)[milestone]) ctx.waitUntil((async () => {
-      try {
-        const row = await env.DB.prepare(`SELECT ${MILESTONE_COLUMNS} FROM leads WHERE id = ?1`).bind(lead.id).first<MilestoneRow>();
-        if (row) await sendMilestoneOnce(env, row.id, milestone, milestonePayload(milestone, row));
-      } catch (err) {
-        console.error("[cortana]", milestone, "post failed for lead", lead.id, String(err).slice(0, 160));
-      }
-    })());
     return json({
       ok: true,
       appointment: { id: appointmentId, start: new Date(startMs).toISOString(), end: new Date(endMs).toISOString(), tz, title: env.APPOINTMENT_TITLE ?? "Dealer Strategy Session", minutes },
@@ -1199,6 +1265,65 @@ async function handleBook(request: Request, env: Env, ctx: ExecutionContext): Pr
     const taken = /slot|not available|already|unavailable/i.test(msg);
     return json({ ok: false, error: taken ? "That time was just taken. Please pick another slot." : "Could not book the appointment. Please try another time." }, 502, cors);
   }
+}
+
+/**
+ * A booked call onto the lead row, then the CSP push and Cortana's stage step. A closer-calendar booking is the lead's
+ * closer call: it goes in the closer columns (for a GHL booking the outcome sync then fills the Meet code and host from
+ * GHL; a CSP booking brings its Meet code), and the setter columns stay empty because there is no setter call.
+ */
+async function recordBooking(
+  env: Env, ctx: ExecutionContext, leadId: number,
+  b: { closer: boolean; appointmentId: string; startIso: string; endIso: string; tz: string; ghlContactId: string | null; meetCode?: string | null },
+): Promise<void> {
+  if (b.closer) {
+    // A CSP booking brings its Meet code (null while Google makes it); a GHL booking leaves it to the outcome sync.
+    await env.DB.prepare(
+      `UPDATE leads SET closer_appointment_id = ?1, closer_start = ?2, closer_status = 'confirmed', appointment_tz = ?3,
+         ghl_contact_id = COALESCE(?4, ghl_contact_id), closer_meet_code = CASE WHEN ?6 = 1 THEN ?7 ELSE closer_meet_code END,
+         closer_attended = NULL, closer_attended_source = NULL, closer_minutes = NULL, closer_checked_at = NULL,
+         booked_at = ${SQL_NOW}, updated_at = ${SQL_NOW} WHERE id = ?5`,
+    ).bind(b.appointmentId, b.startIso, b.tz, b.ghlContactId, leadId, b.meetCode !== undefined ? 1 : 0, b.meetCode ?? null).run();
+  } else {
+    await env.DB.prepare(
+      `UPDATE leads SET appointment_id = ?1, appointment_start = ?2, appointment_end = ?3, appointment_tz = ?4,
+         ghl_contact_id = COALESCE(?5, ghl_contact_id), booked_at = ${SQL_NOW}, updated_at = ${SQL_NOW} WHERE id = ?6`,
+    ).bind(b.appointmentId, b.startIso, b.endIso, b.tz, b.ghlContactId, leadId).run();
+  }
+  ctx.waitUntil(pushOne(env, "lead", "id", leadId));
+  // Cortana's matching stage step, straight away (the cron pass would catch it later anyway).
+  const milestone = b.closer ? "closer_booked" : "setter_self_booked";
+  if (webhookMap(env.CORTANA_WEBHOOKS)[milestone]) ctx.waitUntil((async () => {
+    try {
+      const row = await env.DB.prepare(`SELECT ${MILESTONE_COLUMNS} FROM leads WHERE id = ?1`).bind(leadId).first<MilestoneRow>();
+      if (row) await sendMilestoneOnce(env, row.id, milestone, milestonePayload(milestone, row));
+    } catch (err) {
+      console.error("[cortana]", milestone, "post failed for lead", leadId, String(err).slice(0, 160));
+    }
+  })());
+}
+
+/** The CSP books the lead's call (Phase 11); the lead row, push and Cortana step follow exactly as for GHL. */
+async function bookInCsp(
+  env: Env, ctx: ExecutionContext, cors: Record<string, string>, cfg: CspBookingCfg, lead: CalendarLead, startMs: number, tz: string,
+): Promise<Response> {
+  const ghlId = await ghlContactFor(env, lead, tz);
+  const want = cspLeadOf(env, lead, ghlId);
+  const r = await cspBook(cfg, want, new Date(startMs).toISOString());
+  if (!r.ok) {
+    console.error("[book] CSP did not book lead", lead.id, r.error);
+    const m = cspBookMessage(r);
+    return json({ ok: false, error: m.error }, m.status, cors);
+  }
+  const a = r.appointment;
+  await recordBooking(env, ctx, lead.id, {
+    closer: want.kind === "closer", appointmentId: a.id, startIso: a.start, endIso: a.end, tz, ghlContactId: ghlId, meetCode: a.meetCode,
+  });
+  console.log("[book] CSP appointment", a.id, `(${want.kind})`, "lead", lead.id, maskName(lead.name), maskPhone(lead.phone), a.start, tz);
+  return json({
+    ok: true,
+    appointment: { id: a.id, start: a.start, end: a.end, tz, title: env.APPOINTMENT_TITLE ?? "Dealer Strategy Session", minutes: a.minutes },
+  }, 200, cors);
 }
 
 export default {
@@ -1219,6 +1344,7 @@ export default {
       }
     }
     if (request.method === "GET" && path === "/slots") return handleSlots(request, env);
+    if (request.method === "POST" && path === "/slots") return handleSlotsPost(request, env);
     if (request.method === "POST" && path === "/event") return handleEvent(request, env, ctx);
     if (request.method === "POST" && path === "/contact") return handleEmailCapture(request, env, ctx);
     if (request.method === "POST" && path === "/book") return handleBook(request, env, ctx);
