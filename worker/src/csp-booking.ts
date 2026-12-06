@@ -5,8 +5,9 @@
  * signed `POST /webhook/funnel/booking/{slots,book}` (Standard Webhooks with FUNNEL_LEADS_SECRET, the same caller and
  * secret as the lead push and the rules read, on the same pinned CSP_LEADS_URL host). Off (the default), the funnel
  * books in GHL exactly as before. The Worker's own checks stay in front of every CSP call (a completed application
- * routed to the calendar, the credit rule re-checked, the visitor's IP rate limit): the CSP trusts this signed caller
- * for the lead, as it does for the push.
+ * routed to the calendar, the credit rule re-checked, the visitor's IP rate limit), and the visitor is identified by
+ * the booking token POST /lead handed them (booking-token.ts, BOOKING_TOKEN_SECRET), never by a typed phone: the CSP
+ * trusts this signed caller for the lead, as it does for the push.
  *
  * The CSP answers start times only (never a staff id). Its refusals are 200s with an `outcome` the visitor can act on;
  * anything else is an error. Logs carry codes only, never the lead's phone, email or name.
@@ -18,6 +19,8 @@ export type CspBookingEnv = {
   CSP_FUNNEL_BOOKING_ENABLED?: string;
   CSP_LEADS_URL?: string;
   FUNNEL_LEADS_SECRET?: string;
+  /** Signs the visitor's booking token (Worker only; at least 32 characters). */
+  BOOKING_TOKEN_SECRET?: string;
 };
 
 export const CSP_BOOKING_PATHS = {
@@ -28,7 +31,7 @@ export const CSP_BOOKING_PATHS = {
 const TIMEOUT_MS = 10_000;
 
 type Fetch = typeof fetch;
-export type CspBookingCfg = { origin: string; secret: string };
+export type CspBookingCfg = { origin: string; secret: string; tokenSecret: string };
 export type CspBookingSetup = { cfg: CspBookingCfg } | { off: string };
 
 /** The signed CSP origin and secret, or why there are none: "off" (switch not "true"), else a misconfiguration. */
@@ -45,7 +48,10 @@ export function cspBookingSetup(env: CspBookingEnv): CspBookingSetup {
   }
   if (base.protocol !== "https:") return { off: "config: CSP_LEADS_URL is not https" };
   if (!CSP_HOSTS.includes(base.hostname)) return { off: "config: CSP_LEADS_URL is not the roof CSP API host" };
-  return { cfg: { origin: base.origin, secret } };
+  const tokenSecret = (env.BOOKING_TOKEN_SECRET ?? "").trim();
+  if (tokenSecret.length < SECRET_MIN_LENGTH) return { off: "config: BOOKING_TOKEN_SECRET missing or too short" };
+  if (tokenSecret === secret) return { off: "config: BOOKING_TOKEN_SECRET must differ from FUNNEL_LEADS_SECRET" };
+  return { cfg: { origin: base.origin, secret, tokenSecret } };
 }
 
 /** The lead as the CSP books them: the stored application's phone, email and name, and the GHL contact id if known. */
@@ -62,11 +68,10 @@ export type CspRefusal = "no_contact" | "already_booked" | "slot_taken" | "unava
 const REFUSALS: readonly string[] = ["no_contact", "already_booked", "slot_taken", "unavailable"];
 
 export type CspSlots = { ok: true; minutes: number; dates: Record<string, string[]> } | { ok: false; refusal?: CspRefusal; error: string };
-export type CspBooked = {
-  ok: true;
-  appointment: { id: string; start: string; end: string; minutes: number; meetCode: string | null };
-};
-export type CspBook = CspBooked | { ok: false; refusal?: CspRefusal; error: string };
+export type CspCall = { id: string; start: string; end: string; minutes: number; meetCode: string | null };
+export type CspBooked = { ok: true; appointment: CspCall };
+/** `existing` = the lead's live CSP call a retried booking answered with (already_booked), when there is one. */
+export type CspBook = CspBooked | { ok: false; refusal?: CspRefusal; error: string; existing?: CspCall };
 
 async function post(cfg: CspBookingCfg, path: string, payload: unknown, fetchImpl: Fetch): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; error: string }> {
   const body = JSON.stringify(payload);
@@ -130,21 +135,27 @@ export async function cspBook(cfg: CspBookingCfg, lead: CspLead, startIso: strin
   const r = await post(cfg, CSP_BOOKING_PATHS.book, { ...lead, start_at: startIso }, fetchImpl);
   if (!r.ok) return r;
   const refusal = refusalOf(r.data);
-  if (refusal) return { ok: false, refusal, error: refusal };
-  const d = r.data;
+  if (refusal) {
+    const existing = refusal === "already_booked" ? callOf(r.data) : null;
+    return existing ? { ok: false, refusal, error: refusal, existing } : { ok: false, refusal, error: refusal };
+  }
+  const call = r.data.outcome === "booked" ? callOf(r.data) : null;
+  return call ? { ok: true, appointment: call } : { ok: false, error: "bad_response" };
+}
+
+/** The call an answer carries, checked field by field; null when any is missing or malformed. */
+function callOf(d: Record<string, unknown>): CspCall | null {
   const ok =
-    d.outcome === "booked" && typeof d.appointment_id === "string" && typeof d.start === "string" && typeof d.end === "string" &&
-    typeof d.duration_minutes === "number" && (d.meet_code === null || typeof d.meet_code === "string");
-  if (!ok) return { ok: false, error: "bad_response" };
+    typeof d.appointment_id === "string" && typeof d.start === "string" && Number.isFinite(Date.parse(d.start)) &&
+    typeof d.end === "string" && Number.isFinite(Date.parse(d.end)) && typeof d.duration_minutes === "number" &&
+    (d.meet_code === null || typeof d.meet_code === "string");
+  if (!ok) return null;
   return {
-    ok: true,
-    appointment: {
-      id: d.appointment_id as string,
-      start: d.start as string,
-      end: d.end as string,
-      minutes: d.duration_minutes as number,
-      meetCode: (d.meet_code as string | null) ?? null,
-    },
+    id: d.appointment_id as string,
+    start: d.start as string,
+    end: d.end as string,
+    minutes: d.duration_minutes as number,
+    meetCode: (d.meet_code as string | null) ?? null,
   };
 }
 

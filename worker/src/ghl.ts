@@ -11,6 +11,13 @@ export type GhlConfig = { token: string; locationId: string; calendarId: string 
 export type SlotsByDate = Record<string, string[]>;
 
 /** True when the funnel books a calendar other than the Setter Calendar: the booking is then the lead's closer call. */
+/** The GHL booking config (PIT, sub-account, the calendar the funnel books), or null when booking in GHL is not set up. */
+export function ghlConfig(env: { GHL_PIT?: string; GHL_LOCATION_ID?: string; GHL_CALENDAR_ID?: string; GHL_BOOKING_CALENDAR_ID?: string }): GhlConfig | null {
+  const calendarId = env.GHL_BOOKING_CALENDAR_ID || env.GHL_CALENDAR_ID;
+  if (!env.GHL_PIT || !env.GHL_LOCATION_ID || !calendarId) return null;
+  return { token: env.GHL_PIT, locationId: env.GHL_LOCATION_ID, calendarId };
+}
+
 export function booksCloser(setterCalendarId: string | undefined, bookingCalendarId: string | undefined): boolean {
   return !!bookingCalendarId && bookingCalendarId !== setterCalendarId;
 }

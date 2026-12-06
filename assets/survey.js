@@ -525,7 +525,7 @@
         fullSent = true; clearAbandonTimer();
         if (r.data.silent) showPanel("thanks", c);
         else if (r.data.route === "dq") showPanel(r.data.dq === "capital" || !r.data.dq ? "dq" : "nofit", c);
-        else startBooking(c);
+        else { c.bookingToken = typeof r.data.booking_token === "string" ? r.data.booking_token : null; startBooking(c); }
       })
       .catch(function () { setError(lastKey, "Something went wrong. Please try again."); })
       .then(function () { setSubmitting(false); });
@@ -600,11 +600,12 @@
   }
 
   /**
-   * The lead's free times: POST /slots with the phone (the API books in the CSP for this lead when it is switched on).
-   * An API from before POST /slots existed answers 404 / 405; it then gets the GET it has always answered.
+   * The lead's free times: POST /slots with the booking token /lead gave this visitor (the API books in the CSP for
+   * that lead when it is switched on). An API from before POST /slots existed answers 404 / 405; it then gets the GET
+   * it has always answered.
    */
   function fetchSlots(c, start, end, tz) {
-    return fetch(API + "/slots", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ phone: c.phone, start: start, end: end, tz: tz }) })
+    return fetch(API + "/slots", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ booking_token: c.bookingToken || null, start: start, end: end, tz: tz }) })
       .then(function (r) {
         if (r.status !== 404 && r.status !== 405) return r;
         return fetch(API + "/slots?start=" + start + "&end=" + end + "&tz=" + encodeURIComponent(tz));
@@ -733,7 +734,7 @@
       if (!st.slot) return;
       if (first.preview) { err.textContent = "Preview only — booking is switched on once the GHL calendar is connected."; return; }
       selectBtn.disabled = true; selectBtn.textContent = "Booking…"; err.textContent = "";
-      fetch(API + "/book", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ phone: c.phone, start: st.slot, tz: st.tz }) })
+      fetch(API + "/book", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ phone: c.phone, booking_token: c.bookingToken || null, start: st.slot, tz: st.tz }) })
         .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { return { ok: r.ok, data: d }; }); })
         .then(function (r) {
           if (!r.ok || !r.data.ok) {
