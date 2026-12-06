@@ -179,6 +179,8 @@
   var refs = { inputs: {}, errors: {}, choices: {} };
   var advanceTimer = null, abandonTimer = null;
   var partialSent = false, fullSent = false, partialPhone = null, phoneEditedAt = 0;
+  /* The full application exactly as last submitted: re-sent once for a fresh booking token (withFreshToken). */
+  var lastLeadBody = null;
 
   var form = el("form", { novalidate: true, autocomplete: "on" });
   var back = el("button", { type: "button", class: "sv-back", text: "← Back", hidden: true });
@@ -507,6 +509,7 @@
     var body = payloadBase();
     body.credit_consent = CREDIT_CONSENT;
     if (partialPhone && partialPhone !== c.phone) body.superseded_phone = partialPhone;
+    lastLeadBody = body;
     fetch(API + "/lead", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
       .then(function (res) {
         return res.json().catch(function () { return null; }).then(function (data) { return { res: res, data: data || {} }; });
@@ -605,11 +608,37 @@
    * it has always answered.
    */
   function fetchSlots(c, start, end, tz) {
-    return fetch(API + "/slots", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ booking_token: c.bookingToken || null, start: start, end: end, tz: tz }) })
-      .then(function (r) {
-        if (r.status !== 404 && r.status !== 405) return r;
-        return fetch(API + "/slots?start=" + start + "&end=" + end + "&tz=" + encodeURIComponent(tz));
+    return withFreshToken(c, function () {
+      return fetch(API + "/slots", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ booking_token: c.bookingToken || null, start: start, end: end, tz: tz }) })
+        .then(function (r) {
+          if (r.status !== 404 && r.status !== 405) return r;
+          return fetch(API + "/slots?start=" + start + "&end=" + end + "&tz=" + encodeURIComponent(tz));
+        });
+    });
+  }
+
+  /**
+   * Booking in the CSP: a missing or expired booking token reads as "Please complete the application first.". If the
+   * application is still in memory (this page submitted it), it is re-sent ONCE for a fresh token and the request is
+   * retried; otherwise the answer stands.
+   */
+  var NOT_APPLIED = "Please complete the application first.";
+  function withFreshToken(c, send) {
+    return send().then(function (r) {
+      if (r.status !== 400 || c.tokenRenewed || !lastLeadBody) return r;
+      return r.clone().json().catch(function () { return {}; }).then(function (d) {
+        if (!d || d.error !== NOT_APPLIED) return r;
+        c.tokenRenewed = true;
+        return fetch(API + "/lead", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(lastLeadBody) })
+          .then(function (lr) { return lr.json().catch(function () { return {}; }); })
+          .then(function (ld) {
+            if (!ld || typeof ld.booking_token !== "string") return r;
+            c.bookingToken = ld.booking_token;
+            return send();
+          })
+          .catch(function () { return r; });
       });
+    });
   }
 
   function startBooking(c) {
@@ -734,7 +763,7 @@
       if (!st.slot) return;
       if (first.preview) { err.textContent = "Preview only — booking is switched on once the GHL calendar is connected."; return; }
       selectBtn.disabled = true; selectBtn.textContent = "Booking…"; err.textContent = "";
-      fetch(API + "/book", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ phone: c.phone, booking_token: c.bookingToken || null, start: st.slot, tz: st.tz }) })
+      withFreshToken(c, function () { return fetch(API + "/book", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ phone: c.phone, booking_token: c.bookingToken || null, start: st.slot, tz: st.tz }) }); })
         .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { return { ok: r.ok, data: d }; }); })
         .then(function (r) {
           if (!r.ok || !r.data.ok) {

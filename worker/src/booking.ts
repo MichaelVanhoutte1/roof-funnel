@@ -3,7 +3,9 @@
  * POST /book shared by both providers. GHL books as it always has. With CSP_FUNNEL_BOOKING_ENABLED on
  * (csp-booking.ts) the roof CSP reads the free times and books, and the visitor is identified ONLY by the booking token
  * POST /lead gave them (booking-token.ts): a missing, invalid or expired token, or a lead that is not routed to the
- * calendar, all get the same answer, so a typed phone neither books, blocks nor reveals an applicant.
+ * calendar, all get the same answer, so a phone typed on these routes reveals nothing. The token binds to WHOEVER
+ * SUBMITTED the application (the lead row is keyed on the typed phone): phone ownership is never proven (RR-055, a
+ * Phase 13 decision), so a visitor is never shown a call they did not just book.
  */
 import type { Env } from "./index.ts";
 import { verifyBookingToken, mintBookingToken } from "./booking-token.ts";
@@ -114,7 +116,10 @@ export async function tokenLead(env: Env, cfg: CspBookingCfg, token: unknown): P
   return lead && lead.route === "calendar" ? lead : null;
 }
 
-/** POST /lead's extra field for a lead routed to the calendar while booking in the CSP is on; else nothing (unchanged). */
+/**
+ * POST /lead's extra field for a lead routed to the calendar while booking in the CSP is on; else nothing (unchanged).
+ * It is minted for whoever submitted this application: the phone is typed, never proven (RR-055).
+ */
 export async function bookingTokenField(env: Env, leadId: number): Promise<{ booking_token?: string }> {
   const csp = cspBookingSetup(env);
   return "cfg" in csp ? { booking_token: await mintBookingToken(csp.cfg.tokenSecret, leadId) } : {};
@@ -187,23 +192,15 @@ export async function recordBooking(
 
 /**
  * The CSP books the lead's call (Phase 11), after POST /book's own checks and the credit re-check (the GHL contact
- * upsert happens only here). A retried booking the CSP answers with the lead's existing call is recorded again, so a
- * timeout never strands the visitor. The visitor's answer never waits on the lead-row write: a failure there is logged.
+ * upsert happens only here). When the CSP answers already_booked with the lead's existing call (a retry after a
+ * timeout, or a second visitor on the same application), the call is recorded on the lead row, but the visitor only
+ * hears "You already have a call booked" with no time and no host: the token does not prove who owns the phone
+ * (review round 2). A failed lead-row write is logged and never fails the visitor's answer.
  */
-export async function bookInCsp(
-  env: Env, ctx: ExecutionContext, cors: Record<string, string>, cfg: CspBookingCfg, lead: CalendarLead, startMs: number, tz: string,
-): Promise<Response> {
-  const ghlId = await ghlContactFor(env, lead, tz);
-  const want = cspLeadOf(env, lead, ghlId);
-  const r = await cspBook(cfg, want, new Date(startMs).toISOString());
-  let call: CspCall;
-  if (r.ok) call = r.appointment;
-  else if (r.refusal === "already_booked" && r.existing) call = r.existing;
-  else {
-    console.error("[book] CSP did not book lead", lead.id, r.error);
-    const m = cspBookMessage(r);
-    return json({ ok: false, error: m.error }, m.status, cors);
-  }
+/** recordBooking for a CSP call; a failure is logged (the call stands in the CSP), never thrown. */
+async function recordGuarded(
+  env: Env, ctx: ExecutionContext, lead: CalendarLead, want: CspLead, call: CspCall, tz: string, ghlId: string | null,
+): Promise<void> {
   try {
     await recordBooking(env, ctx, lead.id, {
       closer: want.kind === "closer", appointmentId: call.id, startIso: call.start, endIso: call.end, tz, ghlContactId: ghlId, meetCode: call.meetCode,
@@ -211,6 +208,22 @@ export async function bookInCsp(
   } catch (err) {
     console.error("[book] CSP call", call.id, "booked but the lead row was not updated for lead", lead.id, String(err).slice(0, 160));
   }
+}
+
+export async function bookInCsp(
+  env: Env, ctx: ExecutionContext, cors: Record<string, string>, cfg: CspBookingCfg, lead: CalendarLead, startMs: number, tz: string,
+): Promise<Response> {
+  const ghlId = await ghlContactFor(env, lead, tz);
+  const want = cspLeadOf(env, lead, ghlId);
+  const r = await cspBook(cfg, want, new Date(startMs).toISOString());
+  if (!r.ok) {
+    if (r.refusal === "already_booked" && r.existing) await recordGuarded(env, ctx, lead, want, r.existing, tz, ghlId);
+    console.error("[book] CSP did not book lead", lead.id, r.error);
+    const m = cspBookMessage(r);
+    return json({ ok: false, error: m.error }, m.status, cors);
+  }
+  const call = r.appointment;
+  await recordGuarded(env, ctx, lead, want, call, tz, ghlId);
   console.log("[book] CSP appointment", call.id, `(${want.kind})`, "lead", lead.id, maskName(lead.name), maskPhone(lead.phone), call.start, tz);
   return json({
     ok: true,

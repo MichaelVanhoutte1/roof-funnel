@@ -246,8 +246,11 @@ free times from, and book in, the CSP over its signed `POST /webhook/funnel/book
 host, `FUNNEL_LEADS_SECRET`). A slot read sends only the GHL contact id already stored; the upsert happens only on
 `/book`, after the credit re-check. The booking lands on the lead row exactly like a GHL one (setter or closer columns
 by the configured calendar, the CSP appointment id, the Meet code for a closer call), then the CSP push and Cortana's
-step follow; a retried booking the CSP answers with the lead's existing call is recorded the same way. `GET /slots`
-answers 409 "refresh" in that mode. Off, nothing changes: no token, `GET` / `POST /slots` and `/book` as before (the
+step follow; when the CSP answers that the lead already has a call, that call is recorded on the row but the visitor
+only hears "You already have a call booked" (no time, no host). The token binds to whoever submitted the application:
+the phone is typed, never proven (CSP finding RR-055, a Phase 13 decision). When a slot read or booking answers
+"Please complete the application first." (an expired token), the page re-sends the application it still holds once
+and retries. `GET /slots` answers 409 "refresh" in that mode. Off, nothing changes: no token, `GET` / `POST /slots` and `/book` as before (the
 phone identifies the lead there, as it always has).
 
 ## What is real vs. placeholder

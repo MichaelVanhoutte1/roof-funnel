@@ -202,14 +202,16 @@ test("POST /book in CSP mode: the token's lead is booked, the GHL contact made o
   } finally { w.restore(); }
 });
 
-test("POST /book in CSP mode: a retry answered already_booked with the call is recorded as booked (idempotent)", async () => {
+test("POST /book in CSP mode: already_booked with the call records it on the row but never shows the visitor its time", async () => {
   const w = wired({ [CSP_BOOKING_PATHS.book]: { body: { ...BOOKED, outcome: "already_booked" } } });
   try {
     insertLead(w.db, 1, { route: "calendar", ghl_contact_id: "Ghl1" });
     const c = ctx();
-    const res = await worker.fetch!(req("POST", "/book", { phone: "3125550001", booking_token: await token(1), start: BOOKED.start }) as never, w.env as never, c.ctx);
+    const res = await worker.fetch!(req("POST", "/book", { phone: "3125550001", booking_token: await token(1), start: "2099-03-06T14:00:00.000Z" }) as never, w.env as never, c.ctx);
     await settleAll(c.waits);
-    assert.equal(res.status, 200);
+    const text = await res.text();
+    assert.deepEqual([res.status, JSON.parse(text)], [409, { ok: false, error: "You already have a call booked. Check your email for the invite." }]);
+    assert.ok(!text.includes("2099-03-05") && !text.includes(BOOKED.appointment_id), "no time, no id, no host");
     assert.equal(plain(w.db.prepare("SELECT appointment_id FROM leads").get()).appointment_id, BOOKED.appointment_id);
   } finally { w.restore(); }
 });
