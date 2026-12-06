@@ -7,6 +7,7 @@
  * The phone step's Continue saves the lead (POST /lead/partial with the credit-check and SMS consent) so the soft credit check
  * runs while the visitor answers the timeline question; the final submit then finds the result already stored.
  * Abandonment: the same partial save, without consent, once a valid phone exists and the visitor leaves or idles.
+ * The saves and their consent live in assets/survey-consent.js (load it first; tested in worker/test/survey-consent.test.ts).
  */
 (function () {
   "use strict";
@@ -19,12 +20,6 @@
   var THANKYOU_URL = mount.getAttribute("data-thankyou") || "/thankyou-page/";
   var HONEYPOT_FIELD = "contact_fax";
   var PREVIEW = /[?&]sv_preview=calendar/.test(window.location.search);
-  /* Version of the soft credit check disclosure shown under the phone step's button; sent with the phone step's save and the full submit. */
-  var CREDIT_CONSENT = "soft-pull-v2";
-  /* Version of the SMS / call consent in the same disclosure (calls and texts about the application and scheduled
-     calls); sent with the same two saves, never with an abandonment save. The page is sent as origin + path only. */
-  var SMS_CONSENT = "sms-v1";
-  function consentPage() { return location.origin + location.pathname; }
 
   var STEPS = [
     { key: "city", type: "text", q: "What city are you located in?", placeholder: "e.g. Tampa, FL", autocomplete: "address-level2", aria: "Your city" },
@@ -182,10 +177,7 @@
   var state = { step: 0, advancing: false, submitting: false, answers: {}, phone: "" };
   var refs = { inputs: {}, errors: {}, choices: {} };
   var advanceTimer = null, abandonTimer = null;
-  var partialSent = false, fullSent = false, partialPhone = null, phoneEditedAt = 0;
-  /* consentSent: the phone step's consenting save went through. An earlier idle / pagehide partial (no consent) must
-     never swallow it, so it is tracked apart from partialSent. phoneCtaAt: when the phone step's Continue was pressed. */
-  var consentSent = false, phoneCtaAt = 0;
+  var fullSent = false, phoneEditedAt = 0;
 
   var form = el("form", { novalidate: true, autocomplete: "on" });
   var back = el("button", { type: "button", class: "sv-back", text: "← Back", hidden: true });
@@ -251,6 +243,7 @@
           phoneEditedAt = Date.now();
           input.value = formatPhone(d);
           setError(s.key, "");
+          if (refs.phoneNote) refs.phoneNote.textContent = "";
         });
       } else {
         input.addEventListener("input", function () { setError(s.key, ""); });
@@ -265,9 +258,11 @@
       slide.appendChild(cta);
       if (s.type === "tel") {
         refs.phoneCta = cta;
-        cta.addEventListener("click", function () { phoneCtaAt = Date.now(); });
+        /* Shown when a keyboard "Done" / Enter submit is stopped: consent needs the tap on Continue. */
+        slide.appendChild(refs.phoneNote = el("p", { class: "sv-note", "aria-live": "polite", id: "sv-phone-note" }));
+        cta.addEventListener("click", function () { saver.markCta(); });
       }
-      if (s.type === "tel") slide.appendChild(refs.phoneConsent = el("p", { class: "sv-hint", id: "sv-phone-consent", html: 'By continuing, you agree to our <a href="/privacy-policy/" target="_blank" rel="noopener">Privacy Policy</a> and <a href="/terms/" target="_blank" rel="noopener">Terms</a>, including a soft credit check to pre-qualify you (it won\'t affect your credit score), and to calls and texts from Start Roof Rejuvenating about your application and your scheduled calls at the number above. Message frequency varies. Msg &amp; data rates may apply. Reply STOP to opt out, HELP for help. Agreeing to texts is not a condition of purchase.' }));
+      if (s.type === "tel") slide.appendChild(refs.phoneConsent = el("p", { class: "sv-hint", id: "sv-phone-consent", html: 'By continuing, you agree to our <a href="/privacy-policy/" target="_blank" rel="noopener">Privacy Policy</a> and <a href="/terms/" target="_blank" rel="noopener">Terms</a>, including a soft credit check to pre&#8209;qualify you (it won\'t affect your credit score), and to calls and texts from Start Roof Rejuvenating about your application and your scheduled calls at the number above. Message frequency varies. Msg &amp; data rates may apply. Reply STOP to opt out, HELP for help. Agreeing to texts is not a condition of purchase.' }));
     }
     track.appendChild(slide);
   });
@@ -375,22 +370,12 @@
     return p;
   }
 
-  /* withConsent: the visitor pressed Continue on the phone step under the credit-check disclosure, so the API may
-     start the soft credit check now. Abandonment saves never carry it. */
-  function sendPartial(force, withConsent) {
-    if (fullSent || state.submitting) return; /* the full submit is on its way (it can take ~10 s) */
-    if (withConsent ? consentSent : partialSent) return;
-    var c = readContact();
-    if (!c.phone || c.digits.length !== 10) return;
-    if (!force && Date.now() - phoneEditedAt < PHONE_SETTLE_MS) return;
-    var body = payloadBase();
-    body.survey_partial = true;
-    if (withConsent) { body.credit_consent = CREDIT_CONSENT; body.sms_consent = SMS_CONSENT; body.sms_consent_url = consentPage(); }
-    try {
-      fetch(API + "/lead/partial", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), keepalive: true })
-        .then(function (r) { if (r.ok) { partialSent = true; partialPhone = c.phone; if (withConsent) consentSent = true; } }).catch(function () {});
-    } catch (e) {}
-  }
+  /* The saves before the full submit and their consent (assets/survey-consent.js): sendPartial(force, withConsent). */
+  var saver = window.svConsent ? window.svConsent.create({
+    api: API, readContact: readContact, payloadBase: payloadBase, settleMs: PHONE_SETTLE_MS,
+    busy: function () { return fullSent || state.submitting; }, editedAt: function () { return phoneEditedAt; },
+  }) : null;
+  function sendPartial(force, withConsent) { if (saver) saver.send(force, withConsent); }
 
   function clearAbandonTimer() { if (abandonTimer) { clearTimeout(abandonTimer); abandonTimer = null; } }
   function scheduleAbandonTimer() {
@@ -456,7 +441,7 @@
   /* Qualified fallback: no phone captured within the abandonment window, or the visitor leaves → send with the email. */
   var qualifiedTimer = null, qualifiedFired = false;
   function fireQualifiedWithEmail() {
-    if (qualifiedFired || partialSent || fullSent) return;
+    if (qualifiedFired || (saver && saver.partialSent()) || fullSent) return;
     if (phoneE164(nationalDigits(refs.inputs.phone.value || ""))) return; // a phone exists: the lead save carries it instead
     var v = (refs.inputs.email.value || "").trim();
     if (!isValidEmail(v) || !/^Yes/.test(state.answers.capital || "")) return;
@@ -499,10 +484,11 @@
       setError("phone", "");
       // Consent comes only from pressing THIS step's Continue with the disclosure in view: a keyboard "Done" / Enter
       // submit (the submitter is then the form's default button, or none) only brings the disclosure into view.
-      var viaCta = e.submitter ? e.submitter === refs.phoneCta : Date.now() - phoneCtaAt < 1000;
+      var viaCta = e.submitter ? e.submitter === refs.phoneCta : !!saver && saver.ctaRecently();
       if (!viaCta) {
-        refs.inputs.phone.blur();
         if (refs.phoneConsent && refs.phoneConsent.scrollIntoView) refs.phoneConsent.scrollIntoView({ block: "nearest" });
+        refs.phoneCta.focus();
+        refs.phoneNote.textContent = "Tap Continue to agree and continue.";
         return;
       }
       // Save the lead now, with consent: the API starts the credit check while the last question is answered.
@@ -527,9 +513,8 @@
     setError(lastKey, "");
     setSubmitting(true);
     var body = payloadBase();
-    body.credit_consent = CREDIT_CONSENT;
-    body.sms_consent = SMS_CONSENT;
-    body.sms_consent_url = consentPage();
+    if (saver) { var cf = saver.fields(); Object.keys(cf).forEach(function (k) { body[k] = cf[k]; }); }
+    var partialPhone = saver && saver.partialPhone();
     if (partialPhone && partialPhone !== c.phone) body.superseded_phone = partialPhone;
     fetch(API + "/lead", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
       .then(function (res) {

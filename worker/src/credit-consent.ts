@@ -8,6 +8,7 @@
  * A change of wording = a new version here and in assets/survey.js, with the old one kept in the list while cached
  * pages may still send it.
  */
+/** REMOVE "soft-pull-v1" 7 days after roof-funnel #49 deploys to prod (no cached v1 page is open by then). */
 export const CREDIT_CONSENT_VERSIONS: readonly string[] = ["soft-pull-v1", "soft-pull-v2"];
 export const CREDIT_CONSENT_SHOWN = "soft-pull-shown";
 /** Every value the Worker writes to credit_consent (the claim accepts exactly these). */

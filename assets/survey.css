@@ -60,8 +60,10 @@
 .sv-hint{margin:10px 0 0;text-align:center;font-size:13px;line-height:1.5;color:var(--sv-muted)}
 /* the links keep their text box (so the focus ring hugs the word) and get a 44px-tall tap area through ::after */
 .sv-hint a{position:relative;color:inherit;text-decoration:underline}
-.sv-hint a::after{content:"";position:absolute;inset:-12px -4px}
+.sv-hint a::after{content:"";position:absolute;inset:-10px -4px}
 .sv-hint a:focus-visible{outline:2px solid var(--sv-primary);outline-offset:2px;border-radius:2px}
+.sv-note{margin:10px 0 0;text-align:center;font-size:13px;line-height:1.5;font-weight:600;color:var(--sv-text)}
+.sv-note:empty{display:none}
 
 /* honeypot + mirrors */
 .sv-hp{pointer-events:none;position:absolute;left:-10000px;height:0;width:0;overflow:hidden;opacity:0}
@@ -87,9 +89,9 @@
 
 /* typing steps: on desktop the field, its error, button and hint sit in a centred 70% column */
 @media(min-width:760px){
-  .sv-field,.sv-error,.sv-cta,.sv-hint{width:70%;margin-left:auto;margin-right:auto;display:block}
+  .sv-field,.sv-error,.sv-cta,.sv-hint,.sv-note{width:70%;margin-left:auto;margin-right:auto;display:block}
   .sv-hint{max-width:560px}
-  .sv-error:empty{display:none}
+  .sv-error:empty,.sv-note:empty{display:none}
 }
 
 /* native booking calendar */
