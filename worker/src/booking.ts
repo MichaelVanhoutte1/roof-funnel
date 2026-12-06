@@ -4,7 +4,7 @@
  * (csp-booking.ts) the roof CSP reads the free times and books, and the visitor is identified ONLY by the booking token
  * POST /lead gave them (booking-token.ts): a missing, invalid or expired token, or a lead that is not routed to the
  * calendar, all get the same answer, so a phone typed on these routes reveals nothing. The token binds to WHOEVER
- * SUBMITTED the application (the lead row is keyed on the typed phone): phone ownership is never proven (RR-055, a
+ * SUBMITTED the application (the lead row is keyed on the typed phone): phone ownership is never proven (RR-057, a
  * Phase 13 decision), so a visitor is never shown a call they did not just book.
  */
 import type { Env } from "./index.ts";
@@ -93,6 +93,8 @@ export async function handleSlotsPost(request: Request, env: Env): Promise<Respo
   const r = await cspSlots(csp.cfg, cspLeadOf(env, lead, lead.ghl_contact_id), new Date(Math.max(startMs, Date.now())).toISOString(), new Date(endMs).toISOString(), tz);
   if (!r.ok) {
     console.error("[slots] CSP answer for lead", lead.id, r.error);
+    // A lead with a live call gets no times (the CSP's 409 call_exists): the same words as /book, never its time.
+    if (r.refusal === "already_booked") return json({ ok: false, error: cspBookMessage(r).error }, 409, cors);
     return json({ ok: false, error: "Could not load availability. Please try again." }, r.refusal === "unavailable" ? 503 : 502, cors);
   }
   return json({ ok: true, configured: true, tz, dates: r.dates }, 200, { ...cors, "Cache-Control": "no-store" });
@@ -118,7 +120,7 @@ export async function tokenLead(env: Env, cfg: CspBookingCfg, token: unknown): P
 
 /**
  * POST /lead's extra field for a lead routed to the calendar while booking in the CSP is on; else nothing (unchanged).
- * It is minted for whoever submitted this application: the phone is typed, never proven (RR-055).
+ * It is minted for whoever submitted this application: the phone is typed, never proven (RR-057).
  */
 export async function bookingTokenField(env: Env, leadId: number): Promise<{ booking_token?: string }> {
   const csp = cspBookingSetup(env);

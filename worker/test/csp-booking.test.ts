@@ -151,6 +151,15 @@ test("POST /slots in CSP mode: the token's lead asks the CSP with its STORED GHL
   } finally { w.restore(); }
 });
 
+test("POST /slots in CSP mode: a lead with a live call gets the already-booked words, never its time", async () => {
+  const w = wired({ [CSP_BOOKING_PATHS.slots]: { body: { outcome: "already_booked" } } });
+  try {
+    insertLead(w.db, 1, { route: "calendar", ghl_contact_id: "Ghl1" });
+    const res = await worker.fetch!(req("POST", "/slots", { booking_token: await token(1), start: "2099-03-01", end: "2099-03-31" }) as never, w.env as never, ctx().ctx);
+    assert.deepEqual([res.status, await res.json()], [409, { ok: false, error: "You already have a call booked. Check your email for the invite." }]);
+  } finally { w.restore(); }
+});
+
 test("CSP mode has no applicant oracle: no token, a forged or expired one, or a lead not on the calendar read the same", async () => {
   const w = wired(SLOTS_OK);
   try {
