@@ -159,7 +159,7 @@ and booking never wait on it and never fail because of it.
   page that mounts the survey (`SURVEY_PATHS`, today `/`), and stores `sms_consent`, `sms_consent_at` (server time),
   `sms_consent_ip`, `sms_consent_phone` (the E.164 number consented) and `sms_consent_url` (`worker/src/sms-consent.ts`,
   migration 0017). An abandonment save never carries it, and only a tap on the phone step's own Continue (disclosure in
-  view) sends it: a keyboard Done / Enter only scrolls the disclosure into view, focuses Continue and says "Tap Continue
+  view) sends it: a keyboard Done / Enter only scrolls the disclosure into view, focuses Continue and says "Press Continue
   to agree and continue.". An earlier idle or pagehide partial never swallows the consenting save (`consentSent`). The
   saves live in `assets/survey-consent.js` (loaded before `survey.js`), tested in jsdom by
   `worker/test/survey-consent.test.ts`. Pushed to the CSP with the other lead columns. Change the texting wording →

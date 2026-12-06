@@ -375,6 +375,7 @@
     api: API, readContact: readContact, payloadBase: payloadBase, settleMs: PHONE_SETTLE_MS,
     busy: function () { return fullSent || state.submitting; }, editedAt: function () { return phoneEditedAt; },
   }) : null;
+  if (!saver) console.warn("survey: assets/survey-consent.js did not load; no saves before the full submit, no consent");
   function sendPartial(force, withConsent) { if (saver) saver.send(force, withConsent); }
 
   function clearAbandonTimer() { if (abandonTimer) { clearTimeout(abandonTimer); abandonTimer = null; } }
@@ -488,7 +489,7 @@
       if (!viaCta) {
         if (refs.phoneConsent && refs.phoneConsent.scrollIntoView) refs.phoneConsent.scrollIntoView({ block: "nearest" });
         refs.phoneCta.focus();
-        refs.phoneNote.textContent = "Tap Continue to agree and continue.";
+        refs.phoneNote.textContent = "Press Continue to agree and continue.";
         return;
       }
       // Save the lead now, with consent: the API starts the credit check while the last question is answered.

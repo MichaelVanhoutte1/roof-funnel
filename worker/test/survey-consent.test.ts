@@ -85,7 +85,7 @@ test("Enter / Done in the field sends no consent: Continue gets focus and the no
     assert.equal(consenting(s.calls).length, 0);
     assert.equal(partials(s.calls).length, 0);
     assert.equal(s.d.activeElement, s.phoneCta, "Continue has focus");
-    assert.equal(s.d.getElementById("sv-phone-note")?.textContent, "Tap Continue to agree and continue.");
+    assert.equal(s.d.getElementById("sv-phone-note")?.textContent, "Press Continue to agree and continue.");
     assert.equal(s.d.getElementById("sv-phone-note")?.getAttribute("aria-live"), "polite");
     assert.equal(s.phone.getAttribute("aria-describedby"), "sv-phone-consent");
     assert.equal(s.phoneCta.getAttribute("aria-describedby"), "sv-phone-consent");
