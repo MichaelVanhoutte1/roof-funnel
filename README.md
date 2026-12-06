@@ -146,9 +146,17 @@ It runs in the background after the lead is stored (`creditFlow` in `worker/src/
 and booking never wait on it and never fail because of it.
 
 - **Consent gate:** the survey shows the disclosure under its submit button and sends
-  `credit_consent: "soft-pull-v1"` with the full submit. The flag counts only on `/lead` with an allowed `Origin`.
+  `credit_consent: "soft-pull-v2"` with the full submit. The flag counts only on `/lead` with an allowed `Origin`.
   The version, time and IP are stored (`credit_consent`, `credit_consent_at`, `credit_consent_ip`). Change the
   disclosure wording → bump the version in `assets/survey.js` and `CREDIT_CONSENT_VERSION` together.
+  v2 (2026-12-06) is the same credit wording inside the combined disclosure that also covers calls and texts.
+- **SMS consent (sales off GHL Phase 14):** the same disclosure covers calls and texts about the application and
+  scheduled calls. The phone step's Continue and the full submit also send `sms_consent: "sms-v1"` and
+  `sms_consent_url` (origin + path); the Worker accepts only the current version from an allowed `Origin` and stores
+  `sms_consent`, `sms_consent_at` (server time), `sms_consent_ip`, `sms_consent_phone` (the E.164 number consented) and
+  `sms_consent_url` (`worker/src/sms-consent.ts`, migration 0017); an abandonment save never carries it. Pushed to the
+  CSP with the other lead columns. Change the texting wording → bump `SMS_CONSENT` in `assets/survey.js` and
+  `SMS_CONSENT_VERSION` together.
 - **Not checked:** not-qualified leads, partials, submits without the flag, non-US IP countries, names that are
   not a plain first + last name, and anything over the daily cap (`SIMPLECHECK_DAILY_CAP`, default 40 per 24 h).
 - **One check per person:** rows are reused by phone, so `credit_identity` (SHA-256 of name + email + phone)

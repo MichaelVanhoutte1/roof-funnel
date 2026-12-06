@@ -4,7 +4,7 @@
  * Mount: <div id="dealer-survey" data-api="https://api.example.com" data-calendar="<GHL booking widget URL>">
  *
  * Flow: city → owner → capital → name → email → phone → timeline → POST /lead → calendar | not-a-fit | thanks.
- * The phone step's Continue saves the lead (POST /lead/partial with the credit-check consent) so the soft credit check
+ * The phone step's Continue saves the lead (POST /lead/partial with the credit-check and SMS consent) so the soft credit check
  * runs while the visitor answers the timeline question; the final submit then finds the result already stored.
  * Abandonment: the same partial save, without consent, once a valid phone exists and the visitor leaves or idles.
  */
@@ -20,7 +20,11 @@
   var HONEYPOT_FIELD = "contact_fax";
   var PREVIEW = /[?&]sv_preview=calendar/.test(window.location.search);
   /* Version of the soft credit check disclosure shown under the phone step's button; sent with the phone step's save and the full submit. */
-  var CREDIT_CONSENT = "soft-pull-v1";
+  var CREDIT_CONSENT = "soft-pull-v2";
+  /* Version of the SMS / call consent in the same disclosure (calls and texts about the application and scheduled
+     calls); sent with the same two saves, never with an abandonment save. The page is sent as origin + path only. */
+  var SMS_CONSENT = "sms-v1";
+  function consentPage() { return location.origin + location.pathname; }
 
   var STEPS = [
     { key: "city", type: "text", q: "What city are you located in?", placeholder: "e.g. Tampa, FL", autocomplete: "address-level2", aria: "Your city" },
@@ -254,7 +258,7 @@
       refs.errors[s.key] = err;
       slide.appendChild(err);
       slide.appendChild(el("button", { type: "submit", class: "sv-cta", text: "Continue" }));
-      if (s.type === "tel") slide.appendChild(el("p", { class: "sv-hint", html: 'By continuing, you agree to our <a href="/privacy-policy/" target="_blank" rel="noopener">Privacy Policy</a>, including a soft credit check to pre-qualify you. It won\'t affect your credit score.' }));
+      if (s.type === "tel") slide.appendChild(el("p", { class: "sv-hint", html: 'By continuing, you agree to our <a href="/privacy-policy/" target="_blank" rel="noopener">Privacy Policy</a> and <a href="/terms/" target="_blank" rel="noopener">Terms</a>, including a soft credit check to pre-qualify you (it won\'t affect your credit score), and to calls and texts from Start Roof Rejuvenating about your application and your scheduled calls at the number above. Message frequency varies. Msg &amp; data rates may apply. Reply STOP to opt out, HELP for help. Agreeing to texts is not a condition of purchase.' }));
     }
     track.appendChild(slide);
   });
@@ -371,7 +375,7 @@
     if (!force && Date.now() - phoneEditedAt < PHONE_SETTLE_MS) return;
     var body = payloadBase();
     body.survey_partial = true;
-    if (withConsent) body.credit_consent = CREDIT_CONSENT;
+    if (withConsent) { body.credit_consent = CREDIT_CONSENT; body.sms_consent = SMS_CONSENT; body.sms_consent_url = consentPage(); }
     try {
       fetch(API + "/lead/partial", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), keepalive: true })
         .then(function (r) { if (r.ok) { partialSent = true; partialPhone = c.phone; } }).catch(function () {});
@@ -506,6 +510,8 @@
     setSubmitting(true);
     var body = payloadBase();
     body.credit_consent = CREDIT_CONSENT;
+    body.sms_consent = SMS_CONSENT;
+    body.sms_consent_url = consentPage();
     if (partialPhone && partialPhone !== c.phone) body.superseded_phone = partialPhone;
     fetch(API + "/lead", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
       .then(function (res) {

@@ -41,6 +41,7 @@ import { loadRules, syncRulesFromCsp } from "./rules-source.ts";
 import { runOutcomeSync } from "./outcomes.ts";
 import { ABANDONED_CRON, clearAbandonedTag, syncAbandoned } from "./abandoned.ts";
 import { CSP_PUSH_CRON, drainPending, pushOne } from "./csp-push.ts";
+import { smsConsentFrom, storeSmsConsent } from "./sms-consent.ts";
 import { eventPayload, MILESTONE_COLUMNS, milestonePayload, relayEvent, relayMilestones, sendMilestoneOnce, webhookMap, type MilestoneRow, type Tracking } from "./cortana.ts";
 import { booksCloser, createAppointment, freeSlots, slotDurationMinutes, updateContactCredit, upsertSurveyContact, type ContactsConfig, type GhlConfig } from "./ghl.ts";
 
@@ -104,7 +105,7 @@ const GHL_TIMEOUT_MS = 8_000;
  * Policy, including a soft credit check…"). The survey sends this value with a full submission; a
  * submission without it (an older cached survey, a partial save) is never credit checked.
  */
-const CREDIT_CONSENT_VERSION = "soft-pull-v1";
+const CREDIT_CONSENT_VERSION = "soft-pull-v2";
 /**
  * With a credit rule switched on, the submit waits this long for the check before routing.
  * If the check is not back by then the lead is let through to the calendar (it still finishes in the background).
@@ -117,6 +118,8 @@ type Body = LeadInput & {
   survey_partial?: boolean;
   superseded_phone?: string;
   credit_consent?: unknown;
+  sms_consent?: unknown;
+  sms_consent_url?: unknown;
   tracking?: Tracking | null;
   [HONEYPOT_FIELD]?: unknown;
 };
@@ -467,6 +470,10 @@ async function handleLead(request: Request, env: Env, ctx: ExecutionContext, par
   // Sent by the full submit and by the phone step's save (the survey asks the timeline question last so the check
   // runs meanwhile); an abandonment save never carries it.
   const consent = str(body.credit_consent, 40) === CREDIT_CONSENT_VERSION && !!origin && csv(env.ALLOWED_ORIGINS).includes(origin);
+  // SMS consent evidence (sms-consent.ts): sent with the same two saves as the credit consent; written before the
+  // settle so the push that follows carries it.
+  const sms = smsConsentFrom(body.sms_consent, body.sms_consent_url, origin, csv(env.ALLOWED_ORIGINS));
+  if (sms) await storeSmsConsent(env.DB, row.id, phone, meta.ip, sms);
   const settle = settleLead(env, ctx, { row, meta, partial, rules, answers, answerDq, consent, tracking, country, tag });
   ctx.waitUntil(settle.catch(() => {}));
   // The stored lead with its final route goes to the CSP; later writes (credit result, GHL status) follow on the cron.
