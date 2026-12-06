@@ -248,7 +248,7 @@ host, `FUNNEL_LEADS_SECRET`). A slot read sends only the GHL contact id already 
 by the configured calendar, the CSP appointment id, the Meet code for a closer call), then the CSP push and Cortana's
 step follow; when the CSP answers that the lead already has a call, that call is recorded on the row but the visitor
 only hears "You already have a call booked" (no time, no host). The token binds to whoever submitted the application:
-the phone is typed, never proven (CSP finding RR-057, a Phase 13 decision). When a slot read or booking answers
+the phone is typed, never proven, accepted (Michael 2026-12-06, no SMS code; CSP finding RR-057). When a slot read or booking answers
 "Please complete the application first." (an expired token), the page re-sends the application it still holds once
 and retries. `GET /slots` answers 409 "refresh" in that mode. Off, nothing changes: no token, `GET` / `POST /slots` and `/book` as before (the
 phone identifies the lead there, as it always has).
