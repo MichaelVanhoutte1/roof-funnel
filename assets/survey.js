@@ -618,14 +618,14 @@
   }
 
   /**
-   * Booking in the CSP: a missing or expired booking token reads as "Please complete the application first.". If the
-   * application is still in memory (this page submitted it), it is re-sent ONCE for a fresh token and the request is
-   * retried; otherwise the answer stands.
+   * Booking in the CSP: an expired booking token reads as "Please complete the application first.". If this page got a
+   * token (CSP mode; GHL mode never mints one) and still holds the application it submitted, it is re-sent ONCE for a
+   * fresh token and the request is retried; otherwise the answer stands.
    */
   var NOT_APPLIED = "Please complete the application first.";
   function withFreshToken(c, send) {
     return send().then(function (r) {
-      if (r.status !== 400 || c.tokenRenewed || !lastLeadBody) return r;
+      if (r.status !== 400 || c.tokenRenewed || !lastLeadBody || !c.bookingToken) return r; /* only a page that got a token */
       return r.clone().json().catch(function () { return {}; }).then(function (d) {
         if (!d || d.error !== NOT_APPLIED) return r;
         c.tokenRenewed = true;
