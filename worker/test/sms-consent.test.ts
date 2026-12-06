@@ -19,14 +19,17 @@ test("only the current version from an allowed Origin is consent", () => {
 
 test("the page URL keeps origin + path only, and only on the request's own origin", () => {
   assert.equal(consentPageUrl(`${SITE}/?utm_source=fb&fbclid=abc#x`, SITE), `${SITE}/`);
-  assert.equal(consentPageUrl(`${SITE}/apply/step?email=a@b.co`, SITE), `${SITE}/apply/step`);
+  assert.equal(consentPageUrl(`${SITE}/index.html?email=a@b.co`, SITE), `${SITE}/index.html`);
+  // only pages that mount the survey
+  assert.equal(consentPageUrl(`${SITE}/terms/`, SITE), null);
+  assert.equal(consentPageUrl(`${SITE}/thankyou/`, SITE), null);
   assert.equal(consentPageUrl("https://evil.example/", SITE), null, "another origin");
   assert.equal(consentPageUrl("javascript:alert(1)", SITE), null);
   assert.equal(consentPageUrl("not a url", SITE), null);
   assert.equal(consentPageUrl(42, SITE), null);
-  assert.equal(consentPageUrl(`${SITE}/${"a".repeat(400)}`, SITE), null, "over 300 chars");
-  // a missing URL still counts as consent, stored without a page
-  assert.deepEqual(smsConsentFrom("sms-v1", undefined, SITE, ALLOWED), { version: "sms-v1", url: null });
+  // consent needs the survey page: no page, or another page, is no consent
+  assert.equal(smsConsentFrom("sms-v1", undefined, SITE, ALLOWED), null);
+  assert.equal(smsConsentFrom("sms-v1", `${SITE}/privacy-policy/`, SITE, ALLOWED), null);
 });
 
 test("the evidence is written to the row (server time, IP, number) and the push sends it", async () => {
@@ -52,7 +55,7 @@ test("a write failure is reported, never thrown", async () => {
   const orig = console.error;
   console.error = () => {};
   try {
-    assert.equal(await storeSmsConsent(broken, 1, "+15555550123", null, { version: "sms-v1", url: null }), false);
+    assert.equal(await storeSmsConsent(broken, 1, "+15555550123", null, { version: "sms-v1", url: `${SITE}/` }), false);
   } finally {
     console.error = orig;
   }

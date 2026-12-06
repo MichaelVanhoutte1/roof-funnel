@@ -149,12 +149,17 @@ and booking never wait on it and never fail because of it.
   `credit_consent: "soft-pull-v2"` with the full submit. The flag counts only on `/lead` with an allowed `Origin`.
   The version, time and IP are stored (`credit_consent`, `credit_consent_at`, `credit_consent_ip`). Change the
   disclosure wording → bump the version in `assets/survey.js` and `CREDIT_CONSENT_VERSION` together.
-  v2 (2026-12-06) is the same credit wording inside the combined disclosure that also covers calls and texts.
+  v2 (2026-12-06) is the same credit wording inside the combined disclosure that also covers calls and texts. The
+  Worker accepts v1 (pages opened before that deploy) and v2 and records the version actually sent; an abandonment save
+  (credit check by the 2026-11-10 ruling, no version sent) records `soft-pull-shown` (`worker/src/credit-consent.ts`).
 - **SMS consent (sales off GHL Phase 14):** the same disclosure covers calls and texts about the application and
   scheduled calls. The phone step's Continue and the full submit also send `sms_consent: "sms-v1"` and
-  `sms_consent_url` (origin + path); the Worker accepts only the current version from an allowed `Origin` and stores
+  `sms_consent_url` (origin + path); the Worker accepts only the current version from an allowed `Origin`, sent from a
+  page that mounts the survey (`SURVEY_PATHS`, today `/`), and stores
   `sms_consent`, `sms_consent_at` (server time), `sms_consent_ip`, `sms_consent_phone` (the E.164 number consented) and
-  `sms_consent_url` (`worker/src/sms-consent.ts`, migration 0017); an abandonment save never carries it. Pushed to the
+  `sms_consent_url` (`worker/src/sms-consent.ts`, migration 0017); an abandonment save never carries it, and only a tap
+  on the phone step's own Continue (disclosure in view) sends it: a keyboard Done / Enter only scrolls the disclosure
+  into view. An earlier idle or pagehide partial never swallows the consenting save (`consentSent`). Pushed to the
   CSP with the other lead columns. Change the texting wording → bump `SMS_CONSENT` in `assets/survey.js` and
   `SMS_CONSENT_VERSION` together.
 - **Not checked:** not-qualified leads, partials, submits without the flag, non-US IP countries, names that are

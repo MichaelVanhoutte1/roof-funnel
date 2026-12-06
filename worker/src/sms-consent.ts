@@ -3,24 +3,28 @@
  * covers the soft credit check AND calls and texts about the application and scheduled calls; the phone step's save
  * and the full submit send its version. Accepted only as the CURRENT version, from a page on an allowed Origin, and
  * never from an abandonment save (the survey does not send it there). The Worker stamps the time, IP and the number
- * consented itself; the page URL is cut to origin + path (no query string: it can carry tracking ids) and must sit on
- * the same allowed origin.
+ * consented itself; the page URL is cut to origin + path (no query string: it can carry tracking ids), must sit on the
+ * same allowed origin AND be a page that mounts the survey (SURVEY_PATHS): consent sent from any other page, or with
+ * no page, is not consent.
  */
 
 export const SMS_CONSENT_VERSION = "sms-v1";
 const SQL_NOW_ISO = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
 const MAX_URL = 300;
+/** The pages that mount the survey (index.html at the site root). Add a path here when another page mounts it. */
+export const SURVEY_PATHS: readonly string[] = ["/", "/index.html"];
 
-export type SmsConsent = { version: string; url: string | null };
+export type SmsConsent = { version: string; url: string };
 
 /** The consent this request carries, or null (wrong or missing version, no allowed Origin). */
 export function smsConsentFrom(rawVersion: unknown, rawUrl: unknown, origin: string | null, allowedOrigins: string[]): SmsConsent | null {
   if (rawVersion !== SMS_CONSENT_VERSION) return null;
   if (!origin || !allowedOrigins.includes(origin)) return null;
-  return { version: SMS_CONSENT_VERSION, url: consentPageUrl(rawUrl, origin) };
+  const url = consentPageUrl(rawUrl, origin);
+  return url ? { version: SMS_CONSENT_VERSION, url } : null;
 }
 
-/** origin + path of the page, only when it is on the request's own (allowed) origin; anything else is null. */
+/** origin + path of the page, only when it is a survey page on the request's own (allowed) origin; else null. */
 export function consentPageUrl(raw: unknown, origin: string): string | null {
   if (typeof raw !== "string" || raw.length > 2048) return null;
   let u: URL;
@@ -30,6 +34,7 @@ export function consentPageUrl(raw: unknown, origin: string): string | null {
     return null;
   }
   if (u.origin !== origin || (u.protocol !== "https:" && u.protocol !== "http:")) return null;
+  if (!SURVEY_PATHS.includes(u.pathname)) return null;
   const clean = `${u.origin}${u.pathname}`;
   return clean.length <= MAX_URL ? clean : null;
 }

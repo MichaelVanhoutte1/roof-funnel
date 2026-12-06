@@ -183,6 +183,9 @@
   var refs = { inputs: {}, errors: {}, choices: {} };
   var advanceTimer = null, abandonTimer = null;
   var partialSent = false, fullSent = false, partialPhone = null, phoneEditedAt = 0;
+  /* consentSent: the phone step's consenting save went through. An earlier idle / pagehide partial (no consent) must
+     never swallow it, so it is tracked apart from partialSent. phoneCtaAt: when the phone step's Continue was pressed. */
+  var consentSent = false, phoneCtaAt = 0;
 
   var form = el("form", { novalidate: true, autocomplete: "on" });
   var back = el("button", { type: "button", class: "sv-back", text: "← Back", hidden: true });
@@ -235,6 +238,7 @@
         placeholder: s.placeholder, autocomplete: s.autocomplete, enterkeyhint: "done",
         maxlength: s.type === "tel" ? "14" : undefined, pattern: s.type === "tel" ? "[0-9() -]*" : undefined,
         inputmode: s.type === "tel" ? "numeric" : s.type === "email" ? "email" : undefined, "aria-label": s.aria,
+        "aria-describedby": s.type === "tel" ? "sv-phone-consent" : undefined,
       });
       if (s.type === "tel") {
         input.addEventListener("keydown", function (e) {
@@ -257,8 +261,13 @@
       var err = el("p", { class: "sv-error", role: "alert", id: "sv-" + s.key + "-error" });
       refs.errors[s.key] = err;
       slide.appendChild(err);
-      slide.appendChild(el("button", { type: "submit", class: "sv-cta", text: "Continue" }));
-      if (s.type === "tel") slide.appendChild(el("p", { class: "sv-hint", html: 'By continuing, you agree to our <a href="/privacy-policy/" target="_blank" rel="noopener">Privacy Policy</a> and <a href="/terms/" target="_blank" rel="noopener">Terms</a>, including a soft credit check to pre-qualify you (it won\'t affect your credit score), and to calls and texts from Start Roof Rejuvenating about your application and your scheduled calls at the number above. Message frequency varies. Msg &amp; data rates may apply. Reply STOP to opt out, HELP for help. Agreeing to texts is not a condition of purchase.' }));
+      var cta = el("button", { type: "submit", class: "sv-cta", text: "Continue", "aria-describedby": s.type === "tel" ? "sv-phone-consent" : undefined });
+      slide.appendChild(cta);
+      if (s.type === "tel") {
+        refs.phoneCta = cta;
+        cta.addEventListener("click", function () { phoneCtaAt = Date.now(); });
+      }
+      if (s.type === "tel") slide.appendChild(refs.phoneConsent = el("p", { class: "sv-hint", id: "sv-phone-consent", html: 'By continuing, you agree to our <a href="/privacy-policy/" target="_blank" rel="noopener">Privacy Policy</a> and <a href="/terms/" target="_blank" rel="noopener">Terms</a>, including a soft credit check to pre-qualify you (it won\'t affect your credit score), and to calls and texts from Start Roof Rejuvenating about your application and your scheduled calls at the number above. Message frequency varies. Msg &amp; data rates may apply. Reply STOP to opt out, HELP for help. Agreeing to texts is not a condition of purchase.' }));
     }
     track.appendChild(slide);
   });
@@ -369,7 +378,8 @@
   /* withConsent: the visitor pressed Continue on the phone step under the credit-check disclosure, so the API may
      start the soft credit check now. Abandonment saves never carry it. */
   function sendPartial(force, withConsent) {
-    if (partialSent || fullSent || state.submitting) return; /* the full submit is on its way (it can take ~10 s) */
+    if (fullSent || state.submitting) return; /* the full submit is on its way (it can take ~10 s) */
+    if (withConsent ? consentSent : partialSent) return;
     var c = readContact();
     if (!c.phone || c.digits.length !== 10) return;
     if (!force && Date.now() - phoneEditedAt < PHONE_SETTLE_MS) return;
@@ -378,7 +388,7 @@
     if (withConsent) { body.credit_consent = CREDIT_CONSENT; body.sms_consent = SMS_CONSENT; body.sms_consent_url = consentPage(); }
     try {
       fetch(API + "/lead/partial", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), keepalive: true })
-        .then(function (r) { if (r.ok) { partialSent = true; partialPhone = c.phone; } }).catch(function () {});
+        .then(function (r) { if (r.ok) { partialSent = true; partialPhone = c.phone; if (withConsent) consentSent = true; } }).catch(function () {});
     } catch (e) {}
   }
 
@@ -487,6 +497,14 @@
     if (s.key === "phone") {
       if (!c.phone) { setError("phone", "Enter a valid 10-digit phone number"); return; }
       setError("phone", "");
+      // Consent comes only from pressing THIS step's Continue with the disclosure in view: a keyboard "Done" / Enter
+      // submit (the submitter is then the form's default button, or none) only brings the disclosure into view.
+      var viaCta = e.submitter ? e.submitter === refs.phoneCta : Date.now() - phoneCtaAt < 1000;
+      if (!viaCta) {
+        refs.inputs.phone.blur();
+        if (refs.phoneConsent && refs.phoneConsent.scrollIntoView) refs.phoneConsent.scrollIntoView({ block: "nearest" });
+        return;
+      }
       // Save the lead now, with consent: the API starts the credit check while the last question is answered.
       if (!PREVIEW) sendPartial(true, true);
       goTo(state.step + 1); return;
