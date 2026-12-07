@@ -166,6 +166,7 @@ export async function recordBooking(
   env: Env, ctx: ExecutionContext, leadId: number,
   b: { closer: boolean; appointmentId: string; startIso: string; endIso: string; tz: string; ghlContactId: string | null; meetCode?: string | null },
 ): Promise<void> {
+  const csp = b.meetCode !== undefined ? 1 : 0;
   if (b.closer) {
     // A CSP booking brings its Meet code (null while Google makes it); a GHL booking leaves it to the outcome sync. The
     // host of an earlier call goes: the Meet attendance is read as the host, and the wrong one sees an empty room.
@@ -175,12 +176,15 @@ export async function recordBooking(
          closer_host = CASE WHEN ?6 = 1 THEN NULL ELSE closer_host END,
          closer_attended = NULL, closer_attended_source = NULL, closer_minutes = NULL, closer_checked_at = NULL,
          booked_at = ${SQL_NOW}, updated_at = ${SQL_NOW} WHERE id = ?5`,
-    ).bind(b.appointmentId, b.startIso, b.tz, b.ghlContactId, leadId, b.meetCode !== undefined ? 1 : 0, b.meetCode ?? null).run();
+    ).bind(b.appointmentId, b.startIso, b.tz, b.ghlContactId, leadId, csp, b.meetCode ?? null).run();
   } else {
+    // A CSP booking drops the earlier call's status and host: a leftover "cancelled" would let GHL write over this call.
     await env.DB.prepare(
       `UPDATE leads SET appointment_id = ?1, appointment_start = ?2, appointment_end = ?3, appointment_tz = ?4,
+         appointment_status = CASE WHEN ?7 = 1 THEN 'confirmed' ELSE appointment_status END,
+         setter_host = CASE WHEN ?7 = 1 THEN NULL ELSE setter_host END,
          ghl_contact_id = COALESCE(?5, ghl_contact_id), booked_at = ${SQL_NOW}, updated_at = ${SQL_NOW} WHERE id = ?6`,
-    ).bind(b.appointmentId, b.startIso, b.endIso, b.tz, b.ghlContactId, leadId).run();
+    ).bind(b.appointmentId, b.startIso, b.endIso, b.tz, b.ghlContactId, leadId, csp).run();
   }
   ctx.waitUntil(pushOne(env, "lead", "id", leadId));
   // Cortana's matching stage step, straight away (the cron pass would catch it later anyway).

@@ -3,8 +3,10 @@
  *
  * A CSP-booked call has no GHL appointment, so GHL knows nothing of it, and the CSP is the truth for it. Such a call is
  * told apart by its id: a UUID (the CSP appointment id), where a GHL id has no dashes. Two rules follow:
- *   - the GHL refresh in outcomes.ts never writes over one (`notCspCall`): GHL would put an older appointment of the
- *     same contact in its place, and the CSP finds the lead's time zone and the call's evidence by this id;
+ *   - the GHL refresh in outcomes.ts does not write over one (`ghlMayWrite`): GHL would put an older appointment of the
+ *     same contact in its place, and the CSP finds the lead's time zone and the call's evidence by this id. The one way
+ *     past: the CSP call was cancelled or missed, and GHL holds a live call that starts later (booked again in GHL after
+ *     switching back);
  *   - the outcome sync asks the CSP what each one looks like now (signed `POST /webhook/funnel/booking/calls`) and copies
  *     its time, status, host and Meet code.
  * Both go by the id, not by CSP_FUNNEL_BOOKING_ENABLED: switching back to GHL must not lose the calls booked meanwhile.
@@ -16,8 +18,15 @@ import { cspCallerSetup, cspPost, CSP_BOOKING_PATHS, type CspBookingEnv } from "
 const CSP_ID = "'________-____-____-____-____________'";
 const UUID_RE = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
-/** SQL: this id column does not hold a CSP-booked call. */
-export const notCspCall = (column: "appointment_id" | "closer_appointment_id"): string => `IFNULL(${column}, '') NOT LIKE ${CSP_ID}`;
+/**
+ * SQL: GHL's call (start ?2, status ?3) may be written on this row. Times are compared as instants, not as text; a CSP
+ * call with no status or start counts as still on, so it stays.
+ */
+export function ghlMayWrite(kind: "setter" | "closer"): string {
+  const [id, start, status] = kind === "setter" ? ["appointment_id", "appointment_start", "appointment_status"] : ["closer_appointment_id", "closer_start", "closer_status"];
+  return `(IFNULL(${id}, '') NOT LIKE ${CSP_ID} OR (LOWER(${status}) IN ('cancelled', 'noshow')
+    AND LOWER(IFNULL(?3, '')) NOT IN ('cancelled', 'noshow', 'invalid') AND julianday(?2) > julianday(${start})))`;
+}
 
 /** The CSP moves a call up to 7 days after its start; a week more for an outcome logged late. */
 const LOOK_BACK_MS = 14 * 86_400_000;
@@ -59,15 +68,15 @@ function cspCallStates(calls: unknown): Map<string, CspCallState> {
 /**
  * Copies the CSP's state of every CSP-booked call in the window onto its lead row. Only rows that differ are written
  * (each write is pushed to the CSP), each only while it still holds that call. What the CSP does not know (a null) keeps
- * the stored value. Null = this funnel holds no CSP-booked call.
+ * the stored value. Null = this funnel holds no CSP-booked call; `error` = there were too many to refresh them all.
  */
-export async function syncCspCalls(env: CspBookingEnv & { DB: D1Database }, nowMs: number, fetchImpl: typeof fetch = fetch): Promise<{ calls: number; updated: number } | null> {
+export async function syncCspCalls(env: CspBookingEnv & { DB: D1Database }, nowMs: number, fetchImpl: typeof fetch = fetch): Promise<{ calls: number; updated: number; error?: string } | null> {
   const since = new Date(nowMs - LOOK_BACK_MS).toISOString();
-  const { results: rows } = await env.DB.prepare(CSP_CALLS_SQL).bind(since, MAX_CALLS).all<Row>();
+  const { results: rows } = await env.DB.prepare(CSP_CALLS_SQL).bind(since, MAX_CALLS + 1).all<Row>(); // one more: is anything left over?
   const held = [...new Set(rows.flatMap((r) => [r.appointment_id, r.closer_appointment_id]).filter((id): id is string => !!id && UUID_RE.test(id)))];
   if (!held.length) return null;
   const ids = held.slice(0, MAX_CALLS);
-  if (rows.length === MAX_CALLS || held.length > MAX_CALLS) console.error(`[sync] more than ${MAX_CALLS} CSP calls in the window; the oldest are not refreshed`);
+  const error = rows.length > MAX_CALLS || held.length > MAX_CALLS ? `more than ${MAX_CALLS} CSP calls; the oldest are not refreshed` : undefined;
 
   const setup = cspCallerSetup(env);
   if ("off" in setup) throw new Error(setup.off);
@@ -108,5 +117,5 @@ export async function syncCspCalls(env: CspBookingEnv & { DB: D1Database }, nowM
   for (let i = 0; i < statements.length; i += 50) {
     for (const b of await env.DB.batch(statements.slice(i, i + 50))) updated += b.meta.changes ?? 0;
   }
-  return { calls: states.size, updated };
+  return { calls: states.size, updated, ...(error ? { error } : {}) };
 }

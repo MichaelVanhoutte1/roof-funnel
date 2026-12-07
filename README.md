@@ -232,9 +232,9 @@ It calls the Worker's `/admin/*` endpoints (`worker/src/admin.ts`, bearer token,
      Meet when the key parses, else Fathom (`FATHOM_API_KEY`), else nothing (the pipeline stage decides). Meet records
      expire after 30 days; the sync looks back 14. Verified live 2026-11-09 (Fathom path still unexercised). The key can
      act as any Workspace user for Meet data: treat the Worker secret as a Workspace-wide credential, rotate on exposure.
-  4. Calls booked in the roof CSP (`csp-calls.ts`; their id is a UUID): the CSP is the truth for them. Step 3 never writes
-     over one, and one signed `POST /webhook/funnel/booking/calls` per run (only while there are any, last 14 days and
-     ahead, at most 100) copies their time, status, host and Meet code from the CSP, before the attendance read.
+  4. Calls booked in the roof CSP (`csp-calls.ts`; their id is a UUID): the CSP is the truth for them. Step 3 writes
+     over one only once it was cancelled or missed and GHL holds a live call that starts later; one signed `POST /webhook/funnel/booking/calls` per run (only while there are any, last 14 days and
+     ahead, at most 100; more shows as a sync problem) copies their time, status, host and Meet code from the CSP, first.
 - Pipeline stage names are mapped in `report.ts` (`STAGE_FACTS`). A renamed or new stage shows up on the page as
   "not recognised" until it is added there.
 - A sync run is budgeted for the Workers free plan (under 50 subrequests, D1 calls included): 12 call logs per run

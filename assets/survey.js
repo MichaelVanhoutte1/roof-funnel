@@ -178,7 +178,8 @@
   var refs = { inputs: {}, errors: {}, choices: {} };
   var advanceTimer = null, abandonTimer = null;
   var fullSent = false, phoneEditedAt = 0;
-  /* The full application exactly as last submitted: re-sent once for a fresh booking token (withFreshToken). */
+  /* The full application as last submitted, re-sent once for a fresh booking token (withFreshToken). Without its SMS
+     consent: that was stored with the submit, and a re-send nobody tapped must not date it again. */
   var lastLeadBody = null;
 
   var form = el("form", { novalidate: true, autocomplete: "on" });
@@ -519,7 +520,8 @@
     if (saver) { var cf = saver.fields(); Object.keys(cf).forEach(function (k) { body[k] = cf[k]; }); }
     var partialPhone = saver && saver.partialPhone();
     if (partialPhone && partialPhone !== c.phone) body.superseded_phone = partialPhone;
-    lastLeadBody = body;
+    lastLeadBody = {};
+    Object.keys(body).forEach(function (k) { if (k.indexOf("sms_consent") !== 0) lastLeadBody[k] = body[k]; });
     fetch(API + "/lead", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
       .then(function (res) {
         return res.json().catch(function () { return null; }).then(function (data) { return { res: res, data: data || {} }; });

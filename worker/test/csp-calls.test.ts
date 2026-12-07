@@ -25,6 +25,8 @@ type Opts = {
   ghlSetter?: unknown[]; ghlCloser?: unknown[];
   /** What the CSP answers on the calls route; a number = that HTTP status. */
   csp?: State[] | number;
+  /** Runs while the CSP request is on its way. */
+  meanwhile?: () => void;
   env?: Record<string, string>;
 };
 
@@ -39,6 +41,7 @@ async function sync(d1: D1Database, o: Opts) {
       const text = String(init?.body), h = init?.headers as Record<string, string>;
       assert.equal(h["webhook-signature"], await signStandardWebhook(SECRET, h["webhook-id"], Number(h["webhook-timestamp"]), text));
       asked.push((JSON.parse(text) as { ids: string[] }).ids);
+      o.meanwhile?.();
       return typeof o.csp === "number" ? answer({}, o.csp) : answer({ calls: o.csp ?? [] });
     }
     if (url.hostname === "services.leadconnectorhq.com") {
@@ -103,6 +106,100 @@ test("overwrite: only the CSP call is kept; the same lead's GHL call of the othe
   assert.equal(read(db, SETTER).appointment_id, CSP_SETTER);
   const row = read(db, CLOSER);
   assert.deepEqual([row.closer_appointment_id, row.closer_start, row.closer_host], ["GhlCloser00000000001", ghlStart, "ghl.host@example.test"]);
+});
+
+test("rebooked in GHL: a call cancelled or missed in the CSP gives way to a live GHL call that starts later", async () => {
+  const start = at(-DAY), later = at(DAY);
+  for (const status of ["cancelled", "noshow"]) {
+    const { db, d1 } = cspLead(start, start);
+    await sync(d1, {
+      csp: [state(CSP_SETTER, start, { status }), state(CSP_CLOSER, start, { status })],
+      ghlSetter: [ghlEvent("GhlNewSetter00000001", later)], ghlCloser: [ghlEvent("GhlNewCloser00000001", later)],
+    });
+    const s = read(db, SETTER), c = read(db, CLOSER);
+    assert.deepEqual([s.appointment_id, s.appointment_start, s.appointment_status], ["GhlNewSetter00000001", later, "confirmed"]);
+    assert.deepEqual([c.closer_appointment_id, c.closer_start, c.closer_status], ["GhlNewCloser00000001", later, "confirmed"]);
+  }
+});
+
+test("rebooked in GHL: anything less keeps the CSP call", async () => {
+  const start = at(-DAY), later = at(DAY);
+  const noMs = start.replace(".000Z", "Z");
+  // [why, the CSP call's stored status and start, the GHL call]
+  const cases: Array<[string, string | null, string | null, object]> = [
+    ["the CSP call is on", "confirmed", start, ghlEvent("GhlCall0000000000001", later)],
+    ["the CSP call was held", "showed", start, ghlEvent("GhlCall0000000000001", later)],
+    ["the CSP call's status is not known", null, start, ghlEvent("GhlCall0000000000001", later)],
+    ["the CSP call's time is not known", "cancelled", null, ghlEvent("GhlCall0000000000001", later)],
+    ["the GHL call is older", "cancelled", start, ghlEvent("GhlCall0000000000001", at(-2 * DAY))],
+    ["the GHL call is at the same time", "cancelled", start, ghlEvent("GhlCall0000000000001", start)],
+    ["the GHL call is at the same time, stored in another format", "cancelled", start.replace(".000Z", "+00:00"), ghlEvent("GhlCall0000000000001", noMs)],
+    ...["cancelled", "noshow", "invalid"].map((s): [string, string, string, object] => [`the GHL call is ${s} too`, "cancelled", start, ghlEvent("GhlCall0000000000001", later, { appointmentStatus: s })]),
+  ];
+  for (const [why, status, stored, ghl] of cases) {
+    const { db, d1 } = cspLead(start, start, { appointment_status: status, closer_status: status, appointment_start: stored, closer_start: stored });
+    const before = [read(db, SETTER), read(db, CLOSER)];
+    await sync(d1, { csp: 503, ghlSetter: [ghl], ghlCloser: [ghl] });
+    assert.deepEqual([read(db, SETTER), read(db, CLOSER)], before, why);
+  }
+});
+
+test("rebooked in GHL: a missed call moved in the CSP is on again before GHL is heard", async () => {
+  const start = at(-DAY), moved = at(2 * DAY);
+  const { db, d1 } = cspLead(start, start, { appointment_status: "noshow", closer_status: "noshow" });
+  await sync(d1, { csp: [state(CSP_SETTER, moved), state(CSP_CLOSER, moved)], ghlSetter: [ghlEvent("GhlCall0000000000001", at(3 * DAY))], ghlCloser: [ghlEvent("GhlCall0000000000001", at(3 * DAY))] });
+  assert.deepEqual([read(db, SETTER).appointment_id, read(db, SETTER).appointment_start], [CSP_SETTER, moved]);
+  assert.deepEqual([read(db, CLOSER).closer_appointment_id, read(db, CLOSER).closer_start], [CSP_CLOSER, moved]);
+});
+
+test("a new setter call booked in the CSP drops the earlier call's status and host, so GHL cannot write over it; a GHL booking keeps them", async () => {
+  const start = at(DAY);
+  for (const [meetCode, status, host] of [[null, "confirmed", null], [undefined, "cancelled", "earlier@example.test"]] as const) {
+    const { db, d1 } = realDb();
+    insertLead(db, 1, { ghl_contact_id: "Ghl1", appointment_id: "GhlOldSetter00000001", appointment_start: at(-DAY), appointment_status: "cancelled", setter_host: "earlier@example.test" });
+    const id = meetCode === null ? CSP_SETTER : "GhlNewSetter00000001";
+    await recordBooking({ DB: d1 } as never, ctx().ctx, 1, { closer: false, appointmentId: id, startIso: start, endIso: at(DAY + HOUR), tz: "America/Chicago", ghlContactId: "Ghl1", meetCode });
+    assert.deepEqual([read(db, SETTER).appointment_status, read(db, SETTER).setter_host], [status, host]);
+    if (meetCode === undefined) continue;
+    await sync(d1, { csp: 503, ghlSetter: [ghlEvent("GhlLater000000000001", at(3 * DAY))] });
+    assert.deepEqual([read(db, SETTER).appointment_id, read(db, SETTER).appointment_start], [CSP_SETTER, start]);
+  }
+});
+
+test("a call booked while the CSP is being asked is not given the earlier call's time", async () => {
+  const start = at(DAY), moved = at(2 * DAY), fresh = at(5 * DAY);
+  const { db, d1 } = cspLead(start, start);
+  await sync(d1, {
+    csp: [state(CSP_SETTER, moved), state(CSP_CLOSER, moved)],
+    meanwhile: () => db.prepare("UPDATE leads SET appointment_id = 'new-setter', appointment_start = ?1, closer_appointment_id = 'new-closer', closer_start = ?1").run(fresh),
+  });
+  assert.deepEqual([read(db, SETTER).appointment_id, read(db, SETTER).appointment_start], ["new-setter", fresh]);
+  assert.deepEqual([read(db, CLOSER).closer_appointment_id, read(db, CLOSER).closer_start], ["new-closer", fresh]);
+});
+
+test("at most 100 calls in one request, the latest first; more than that is a problem the summary names", async () => {
+  const id = (i: number) => `6f1d2c3b-0000-4000-8000-${String(i).padStart(12, "0")}`;
+  for (const n of [100, 101]) {
+    const { db, d1 } = realDb();
+    for (let i = 1; i <= n; i++) insertLead(db, i, { appointment_id: id(i), appointment_start: at(-i * HOUR) }); // 101 is the oldest
+    const { asked, summary } = await sync(d1, { csp: [] });
+    assert.deepEqual(asked.map((ids) => ids.length), [100]);
+    assert.deepEqual([asked[0].includes(id(1)), asked[0].includes(id(100)), asked[0].includes(id(101))], [true, true, false]);
+    assert.deepEqual(summary.cspCalls, { calls: 0, updated: 0, ...(n > 100 ? { error: "more than 100 CSP calls; the oldest are not refreshed" } : {}) });
+    const stored = JSON.parse(String(plain(db.prepare("SELECT value FROM settings WHERE key = 'sync_status'").get()).value));
+    assert.equal(stored.cspCalls.error, (summary.cspCalls as { error?: string }).error, "what /admin/ lists");
+  }
+});
+
+test("calls that started more than 14 days ago are not asked about", async () => {
+  const { db, d1 } = realDb();
+  const id = (i: number) => `6f1d2c3b-0000-4000-8000-00000000000${i}`;
+  insertLead(db, 1, { appointment_id: id(1), appointment_start: at(-13 * DAY) });
+  insertLead(db, 2, { appointment_id: id(2), appointment_start: at(-15 * DAY) });
+  insertLead(db, 3, { closer_appointment_id: id(3), closer_start: at(-13 * DAY) });
+  insertLead(db, 4, { closer_appointment_id: id(4), closer_start: at(-15 * DAY) });
+  const { asked } = await sync(d1, { csp: [] });
+  assert.deepEqual(asked.map((ids) => ids.toSorted()), [[id(1), id(3)]]);
 });
 
 test("move: the CSP's new time reaches the row; a closer call moved to another time has unknown attendance again", async () => {
