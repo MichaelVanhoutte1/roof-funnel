@@ -232,6 +232,9 @@ It calls the Worker's `/admin/*` endpoints (`worker/src/admin.ts`, bearer token,
      Meet when the key parses, else Fathom (`FATHOM_API_KEY`), else nothing (the pipeline stage decides). Meet records
      expire after 30 days; the sync looks back 14. Verified live 2026-11-09 (Fathom path still unexercised). The key can
      act as any Workspace user for Meet data: treat the Worker secret as a Workspace-wide credential, rotate on exposure.
+  4. Calls booked in the roof CSP (`csp-calls.ts`; their id is a UUID): the CSP is the truth for them. Step 3 writes
+     over one only once it was cancelled or missed and GHL holds a live call that starts later; one signed `POST /webhook/funnel/booking/calls` per run (only while there are any, last 14 days and
+     ahead, at most 100; more shows as a sync problem) copies their time, status, host and Meet code from the CSP, first.
 - Pipeline stage names are mapped in `report.ts` (`STAGE_FACTS`). A renamed or new stage shows up on the page as
   "not recognised" until it is added there.
 - A sync run is budgeted for the Workers free plan (under 50 subrequests, D1 calls included): 12 call logs per run
@@ -241,7 +244,7 @@ It calls the Worker's `/admin/*` endpoints (`worker/src/admin.ts`, bearer token,
 
 ## Native booking step
 
-After a qualified submit the widget calls `GET /slots` on the Worker. When `GHL_PIT`, `GHL_LOCATION_ID`
+After a qualified submit the widget calls `POST /slots` (an older Worker gets `GET /slots`) on the Worker. When `GHL_PIT`, `GHL_LOCATION_ID`
 and `GHL_CALENDAR_ID` are set, it renders its own calendar (month grid, time list, time-zone picker)
 from GHL's free-slots API and books through `POST /book`, which upserts the contact, creates the
 appointment on the calendar, stores the appointment on the lead row and redirects to
@@ -250,6 +253,24 @@ Add To Calendar button reads. Until those three values exist, `/slots` answers `
 and the widget falls back to the `data-calendar` GHL widget URL, or the thanks panel if that is
 empty too. Set them with `npx wrangler secret put GHL_PIT` and the two ids in `wrangler.toml`
 (or as secrets), then `npm run deploy`.
+
+**Booking in the roof CSP** (`worker/src/booking.ts` + `csp-booking.ts`, CSP sprint `roof-sales-off-ghl` Phase 11, off by
+default): with `CSP_FUNNEL_BOOKING_ENABLED = "true"` and the secret `BOOKING_TOKEN_SECRET` set, `POST /lead` hands a
+qualified applicant a 2-hour booking token bound to their lead row (`booking-token.ts`), and `POST /slots` and
+`POST /book` identify the visitor ONLY by that token (no token, a bad one, or a lead not routed to the calendar all get
+the same answer: a typed phone never books, blocks or reveals an applicant). They keep every check above (the credit
+rule re-checked on `/book`, the IP rate limits; slot reads have their own `RL_SLOTS` budget) and then read the lead's
+free times from, and book in, the CSP over its signed `POST /webhook/funnel/booking/{slots,book}` (the `CSP_LEADS_URL`
+host, `FUNNEL_LEADS_SECRET`). A slot read sends only the GHL contact id already stored; the upsert happens only on
+`/book`, after the credit re-check. The booking lands on the lead row exactly like a GHL one (setter or closer columns
+by the configured calendar, the CSP appointment id, the Meet code for a closer call; the outcome sync then keeps it in
+step with the CSP, host included), then the CSP push and Cortana's
+step follow; when the CSP answers that the lead already has a call, that call is recorded on the row but the visitor
+only hears "You already have a call booked" (no time, no host). The token binds to whoever submitted the application:
+the phone is typed, never proven, accepted (Michael 2026-12-06, no SMS code; CSP finding RR-057). When a slot read or booking answers
+"Please complete the application first." (an expired token), the page re-sends the application it still holds once
+and retries. `GET /slots` answers 409 "refresh" in that mode. Off, nothing changes: no token, `GET` / `POST /slots` and `/book` as before (the
+phone identifies the lead there, as it always has).
 
 ## What is real vs. placeholder
 

@@ -1,7 +1,8 @@
 /**
  * The survey's consent saves, run in jsdom with the REAL assets/survey-consent.js + assets/survey.js (fetch stubbed):
  * an idle save without consent never swallows the phone step's consenting save; a keyboard Enter / "Done" submit sends
- * no consent (it focuses Continue and says so); a tap on Continue sends consent exactly once.
+ * no consent (it focuses Continue and says so); a tap on Continue sends consent exactly once; the application re-sent for
+ * a fresh booking token (CSP booking) carries no SMS consent.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -15,7 +16,8 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 type Call = { path: string; body: Record<string, unknown> };
 
-async function openAtPhoneStep() {
+/** `answer` = what the API says to a path (default: a bare ok). */
+async function openAtPhoneStep(answer?: (path: string) => { status?: number; body: unknown } | undefined) {
   const dom = new JSDOM(`<!doctype html><html><body><div id="dealer-survey" data-api="https://api.test"></div></body></html>`, {
     url: "https://startroofrejuvenating.com/",
     runScripts: "outside-only",
@@ -25,7 +27,8 @@ async function openAtPhoneStep() {
   const calls: Call[] = [];
   w.fetch = ((url: string, init?: { body?: string }) => {
     calls.push({ path: new URL(url).pathname, body: init?.body ? JSON.parse(init.body) : {} });
-    return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true }) });
+    const a = answer?.(new URL(url).pathname);
+    return Promise.resolve(new Response(JSON.stringify(a?.body ?? { ok: true }), { status: a?.status ?? 200 }));
   }) as unknown as typeof fetch;
   w.eval(CONSENT_JS);
   w.eval(SURVEY_JS);
@@ -52,7 +55,7 @@ async function openAtPhoneStep() {
   const phone = field("sv-phone");
   await wait(300); // the step's own focus helper re-focuses the field at 50 and 200 ms
   type(phone, "3125021234");
-  return { w, d, calls, phone, phoneCta: ctaOf(phone), firstCta: ctaOf(field("sv-city")), close: () => w.close() };
+  return { w, d, calls, choose, phone, phoneCta: ctaOf(phone), firstCta: ctaOf(field("sv-city")), close: () => w.close() };
 }
 
 const partials = (calls: Call[]) => calls.filter((c) => c.path === "/lead/partial");
@@ -102,6 +105,28 @@ test("a tap on Continue sends the consent exactly once", async () => {
     await wait(50);
     assert.equal(consenting(s.calls).length, 1);
     assert.equal(partials(s.calls).length, 1);
+  } finally {
+    s.close();
+  }
+});
+
+test("an expired booking token re-sends the application without its SMS consent, so the consent keeps its date", async () => {
+  let tokens = 0;
+  const s = await openAtPhoneStep((path) => {
+    if (path === "/lead") return { body: { ok: true, route: "calendar", booking_token: `token-${++tokens}` } };
+    if (path === "/slots") return tokens < 2 ? { status: 400, body: { ok: false, error: "Please complete the application first." } } : { body: { ok: true, configured: true, dates: {} } };
+  });
+  try {
+    s.phoneCta.click();
+    await wait(350);
+    await s.choose("Right away");
+    await wait(100);
+    const [first, again, ...more] = s.calls.filter((c) => c.path === "/lead").map((c) => c.body);
+    assert.equal(more.length, 0);
+    assert.deepEqual([first.sms_consent, first.sms_consent_url], ["sms-v1", "https://startroofrejuvenating.com/"]);
+    const { sms_consent: _v, sms_consent_url: _u, ...rest } = first;
+    assert.deepEqual(again, rest, "the same application, SMS consent apart");
+    assert.deepEqual(s.calls.filter((c) => c.path === "/slots").map((c) => c.body.booking_token), ["token-1", "token-2"]);
   } finally {
     s.close();
   }

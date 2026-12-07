@@ -178,6 +178,9 @@
   var refs = { inputs: {}, errors: {}, choices: {} };
   var advanceTimer = null, abandonTimer = null;
   var fullSent = false, phoneEditedAt = 0;
+  /* The full application as last submitted, re-sent once for a fresh booking token (withFreshToken). Without its SMS
+     consent: that was stored with the submit, and a re-send nobody tapped must not date it again. */
+  var lastLeadBody = null;
 
   var form = el("form", { novalidate: true, autocomplete: "on" });
   var back = el("button", { type: "button", class: "sv-back", text: "← Back", hidden: true });
@@ -517,6 +520,8 @@
     if (saver) { var cf = saver.fields(); Object.keys(cf).forEach(function (k) { body[k] = cf[k]; }); }
     var partialPhone = saver && saver.partialPhone();
     if (partialPhone && partialPhone !== c.phone) body.superseded_phone = partialPhone;
+    lastLeadBody = {};
+    Object.keys(body).forEach(function (k) { if (k.indexOf("sms_consent") !== 0) lastLeadBody[k] = body[k]; });
     fetch(API + "/lead", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
       .then(function (res) {
         return res.json().catch(function () { return null; }).then(function (data) { return { res: res, data: data || {} }; });
@@ -535,7 +540,7 @@
         fullSent = true; clearAbandonTimer();
         if (r.data.silent) showPanel("thanks", c);
         else if (r.data.route === "dq") showPanel(r.data.dq === "capital" || !r.data.dq ? "dq" : "nofit", c);
-        else startBooking(c);
+        else { c.bookingToken = typeof r.data.booking_token === "string" ? r.data.booking_token : null; startBooking(c); }
       })
       .catch(function () { setError(lastKey, "Something went wrong. Please try again."); })
       .then(function () { setSubmitting(false); });
@@ -609,12 +614,51 @@
     return out;
   }
 
+  /**
+   * The lead's free times: POST /slots with the booking token /lead gave this visitor (the API books in the CSP for
+   * that lead when it is switched on). An API from before POST /slots existed answers 404 / 405; it then gets the GET
+   * it has always answered.
+   */
+  function fetchSlots(c, start, end, tz) {
+    return withFreshToken(c, function () {
+      return fetch(API + "/slots", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ booking_token: c.bookingToken || null, start: start, end: end, tz: tz }) })
+        .then(function (r) {
+          if (r.status !== 404 && r.status !== 405) return r;
+          return fetch(API + "/slots?start=" + start + "&end=" + end + "&tz=" + encodeURIComponent(tz));
+        });
+    });
+  }
+
+  /**
+   * Booking in the CSP: an expired booking token reads as "Please complete the application first.". If this page got a
+   * token (CSP mode; GHL mode never mints one) and still holds the application it submitted, it is re-sent ONCE for a
+   * fresh token and the request is retried; otherwise the answer stands.
+   */
+  var NOT_APPLIED = "Please complete the application first.";
+  function withFreshToken(c, send) {
+    return send().then(function (r) {
+      if (r.status !== 400 || c.tokenRenewed || !lastLeadBody || !c.bookingToken) return r; /* only a page that got a token */
+      return r.clone().json().catch(function () { return {}; }).then(function (d) {
+        if (!d || d.error !== NOT_APPLIED) return r;
+        c.tokenRenewed = true;
+        return fetch(API + "/lead", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(lastLeadBody) })
+          .then(function (lr) { return lr.json().catch(function () { return {}; }); })
+          .then(function (ld) {
+            if (!ld || typeof ld.booking_token !== "string") return r;
+            c.bookingToken = ld.booking_token;
+            return send();
+          })
+          .catch(function () { return r; });
+      });
+    });
+  }
+
   function startBooking(c) {
     if (PREVIEW) { var n = new Date(); return renderBooking(c, browserTz(), { y: n.getFullYear(), m: n.getMonth(), dates: previewSlots(n.getFullYear(), n.getMonth()), preview: true }); }
     if (!API) { return CALENDAR_URL ? showCalendar(c) : showPanel("thanks", c); }
     var tz = browserTz();
     var now = new Date();
-    fetch(API + "/slots?start=" + ymd(now.getFullYear(), now.getMonth(), 1) + "&end=" + ymd(now.getFullYear(), now.getMonth(), new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate()) + "&tz=" + encodeURIComponent(tz))
+    fetchSlots(c, ymd(now.getFullYear(), now.getMonth(), 1), ymd(now.getFullYear(), now.getMonth(), new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate()), tz)
       .then(function (r) { return r.json(); })
       .then(function (d) {
         if (d && d.ok && d.configured) renderBooking(c, tz, { y: now.getFullYear(), m: now.getMonth(), dates: d.dates || {} });
@@ -716,7 +760,7 @@
       if (cache[key]) { apply(cache[key]); return; }
       if (first.preview) { cache[key] = previewSlots(st.y, st.m); apply(cache[key]); return; }
       st.loading = true; grid.classList.add("is-loading");
-      fetch(API + "/slots?start=" + ymd(st.y, st.m, 1) + "&end=" + ymd(st.y, st.m, new Date(st.y, st.m + 1, 0).getDate()) + "&tz=" + encodeURIComponent(st.tz))
+      fetchSlots(c, ymd(st.y, st.m, 1), ymd(st.y, st.m, new Date(st.y, st.m + 1, 0).getDate()), st.tz)
         .then(function (r) { return r.json(); })
         .then(function (d) { cache[key] = (d && d.ok && d.dates) || {}; apply(cache[key]); })
         .catch(function () { apply({}); err.textContent = "Could not load availability. Please try again."; })
@@ -731,7 +775,7 @@
       if (!st.slot) return;
       if (first.preview) { err.textContent = "Preview only — booking is switched on once the GHL calendar is connected."; return; }
       selectBtn.disabled = true; selectBtn.textContent = "Booking…"; err.textContent = "";
-      fetch(API + "/book", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ phone: c.phone, start: st.slot, tz: st.tz }) })
+      withFreshToken(c, function () { return fetch(API + "/book", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ phone: c.phone, booking_token: c.bookingToken || null, start: st.slot, tz: st.tz }) }); })
         .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { return { ok: r.ok, data: d }; }); })
         .then(function (r) {
           if (!r.ok || !r.data.ok) {

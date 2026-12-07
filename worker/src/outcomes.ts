@@ -6,10 +6,14 @@
  *                   longest completed one. The report treats a long call as "showed".
  *  3. Closer calls  The closer appointment the setter booked in GHL (a Google Meet), then who attended it:
  *                   Google Meet participants when a Google connection exists, else a Fathom recording.
+ *  4. CSP calls     Calls booked in the roof CSP are the CSP's, not GHL's: step 3 leaves them alone and the CSP says
+ *                   when they are now, their status and their host (csp-calls.ts; runs before the others).
  *
- * Every step is read-only towards GHL / Fathom / Google and is skipped when its credentials are missing.
+ * Every step is read-only towards GHL / Fathom / Google / the CSP and is skipped when its credentials are missing.
  * A run is budgeted to stay well under the Worker's subrequest limit; whatever is left waits for the next run.
  */
+import type { CspBookingEnv } from "./csp-booking.ts";
+import { ghlMayWrite, syncCspCalls } from "./csp-calls.ts";
 import { ghl, type GhlConfig } from "./ghl.ts";
 import { MEET_SCOPE, parseServiceAccount, serviceAccountToken } from "./google.ts";
 import { maskEmail } from "./log-mask.ts";
@@ -21,7 +25,7 @@ export const FATHOM_SHOW_MIN_MINUTES = 10;
 /** With Google Meet: a second participant present at least this long counts as showed. */
 export const MEET_SHOW_MIN_MINUTES = 5;
 
-export type SyncEnv = {
+export type SyncEnv = Pick<CspBookingEnv, "CSP_LEADS_URL" | "FUNNEL_LEADS_SECRET"> & {
   DB: D1Database;
   GHL_PIT?: string;
   GHL_LOCATION_ID?: string;
@@ -42,6 +46,8 @@ export type SyncSummary = {
   at: string;
   pipeline?: { opportunities: number; updated: number } | { error: string };
   closerAppointments?: { events: number; updated: number } | { error: string };
+  /** Only while lead rows hold calls booked in the CSP. */
+  cspCalls?: { calls: number; updated: number; error?: string } | { error: string };
   setterCalls?: { checked: number; failed: number; remaining: number } | { error: string };
   closerAttendance?: { source: "google_meet" | "fathom" | "none"; checked: number; resolved: number } | { error: string };
 };
@@ -226,12 +232,14 @@ export async function syncCloserAppointments(db: D1Database, cfg: GhlConfig, now
   // The row that already holds this appointment wins (a returning applicant can have a newer row with the same GHL
   // contact id; copying the booking onto it would count the call twice). A genuinely new booking lands on the newest row.
   // At most one batch (50) per run, newest calls first; the rest catch up on the next tick.
+  // A row holding a call booked in the CSP keeps it while that call is on (here and in the closer write below): csp-calls.ts.
   const setterStatements = [...pickedSetter.entries()]
     .sort((a, b) => (isoOrNull(b[1].startTime) ?? "").localeCompare(isoOrNull(a[1].startTime) ?? "")).slice(0, 50)
     .map(([contactId, e]) =>
       db.prepare(
         `UPDATE leads SET appointment_id = ?1, appointment_start = ?2, appointment_status = ?3, setter_host = COALESCE(?4, setter_host)
          WHERE id = COALESCE((SELECT MAX(id) FROM leads WHERE appointment_id = ?1), (SELECT MAX(id) FROM leads WHERE ghl_contact_id = ?5))
+           AND ${ghlMayWrite("setter")}
            AND (appointment_id IS NOT ?1 OR appointment_start IS NOT ?2 OR appointment_status IS NOT ?3 OR (?4 IS NOT NULL AND setter_host IS NOT ?4))`,
       ).bind(e.id, isoOrNull(e.startTime), e.appointmentStatus ?? null, hosts?.get(e.assignedUserId ?? "") ?? null, contactId));
   // "Showed" sticks (a follow-up call does not undo the first one). Otherwise a different appointment, or the
@@ -245,6 +253,7 @@ export async function syncCloserAppointments(db: D1Database, cfg: GhlConfig, now
          closer_checked_at = CASE WHEN ${keep} THEN closer_checked_at ELSE NULL END,
          closer_appointment_id = ?1, closer_start = ?2, closer_status = ?3, closer_meet_code = ?4, closer_host = COALESCE(?6, closer_host)
        WHERE id = (SELECT MAX(id) FROM leads WHERE ghl_contact_id = ?5)
+         AND ${ghlMayWrite("closer")}
          AND (closer_appointment_id IS NOT ?1 OR closer_start IS NOT ?2 OR closer_status IS NOT ?3 OR closer_meet_code IS NOT ?4 OR (?6 IS NOT NULL AND closer_host IS NOT ?6))`,
     ).bind(e.id, isoOrNull(e.startTime), e.appointmentStatus ?? null, meetCode(e.address), contactId, hosts?.get(e.assignedUserId ?? "") ?? null));
   // Separate batches: a D1 batch is atomic, and the setter columns only exist from migration 0009 on.
@@ -475,6 +484,11 @@ export async function syncCloserAttendance(env: SyncEnv, nowMs: number, max: num
 export async function runOutcomeSync(env: SyncEnv, nowMs: number = Date.now()): Promise<SyncSummary> {
   const summary: SyncSummary = { at: new Date(nowMs).toISOString() };
   const cfg = ghlConfigOf(env);
+  // First: the GHL refresh asks whether a CSP call is still on, and the attendance reads a call at its time, as its host.
+  try {
+    const csp = await syncCspCalls(env, nowMs);
+    if (csp) summary.cspCalls = csp;
+  } catch (err) { summary.cspCalls = { error: errorText(err) }; }
   if (cfg) {
     try { summary.pipeline = await syncPipeline(env.DB, cfg); } catch (err) { summary.pipeline = { error: errorText(err) }; }
     try { summary.closerAppointments = await syncCloserAppointments(env.DB, cfg, nowMs); } catch (err) { summary.closerAppointments = { error: errorText(err) }; }
@@ -483,7 +497,8 @@ export async function runOutcomeSync(env: SyncEnv, nowMs: number = Date.now()): 
     // Fetch: pipeline <= 7, calendars <= 8 (list, <= 4 closer, <= 2 setter, users), call logs 2 per lead, attendance <= 3 with
     // Fathom or <= 15 with Google Meet (<= 2 tokens + per lead: 1 list + <= 2 participants, then fallback 1 list + <= 2,
     // then 1 Fathom page for what Meet left unresolved).
-    // Meet on: 7 + 8 + 4 + 15 = 34 fetch + 12 D1 = 46.
+    // Meet on: 7 + 8 + 4 + 15 = 34 fetch + 12 D1 = 46; the CSP calls above add one D1 read, and while there are any
+    // one fetch and one D1 batch = 49.
     const meetOn = !!parseServiceAccount(env.GOOGLE_MEET_SERVICE_ACCOUNT);
     const callLogs = meetOn ? 2 : 12;
     try { summary.setterCalls = await syncSetterCalls(env.DB, cfg, callLogs); } catch (err) { summary.setterCalls = { error: errorText(err) }; }
