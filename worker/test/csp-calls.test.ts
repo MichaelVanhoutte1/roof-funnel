@@ -144,6 +144,21 @@ test("rebooked in GHL: anything less keeps the CSP call", async () => {
   }
 });
 
+test("rebooked in GHL: a call cancelled ahead of its time gives way to any GHL call still to come, never to a past one", async () => {
+  const start = at(2 * DAY);
+  for (const [ghlStart, taken] of [[start, true], [at(DAY), true], [at(-DAY), false]] as const) {
+    const { db, d1 } = cspLead(start, start);
+    await sync(d1, {
+      csp: [state(CSP_SETTER, start, { status: "cancelled" }), state(CSP_CLOSER, start, { status: "cancelled" })],
+      ghlSetter: [ghlEvent("GhlNewSetter00000001", ghlStart)], ghlCloser: [ghlEvent("GhlNewCloser00000001", ghlStart)],
+    });
+    assert.deepEqual(
+      [read(db, SETTER).appointment_id, read(db, CLOSER).closer_appointment_id],
+      taken ? ["GhlNewSetter00000001", "GhlNewCloser00000001"] : [CSP_SETTER, CSP_CLOSER], ghlStart,
+    );
+  }
+});
+
 test("rebooked in GHL: a missed call moved in the CSP is on again before GHL is heard", async () => {
   const start = at(-DAY), moved = at(2 * DAY);
   const { db, d1 } = cspLead(start, start, { appointment_status: "noshow", closer_status: "noshow" });

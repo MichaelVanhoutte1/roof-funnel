@@ -5,8 +5,8 @@
  * told apart by its id: a UUID (the CSP appointment id), where a GHL id has no dashes. Two rules follow:
  *   - the GHL refresh in outcomes.ts does not write over one (`ghlMayWrite`): GHL would put an older appointment of the
  *     same contact in its place, and the CSP finds the lead's time zone and the call's evidence by this id. The one way
- *     past: the CSP call was cancelled or missed, and GHL holds a live call that starts later (booked again in GHL after
- *     switching back);
+ *     past: the CSP call was cancelled or missed, and GHL holds a live call that starts later or is still to come (booked
+ *     again in GHL after switching back);
  *   - the outcome sync asks the CSP what each one looks like now (signed `POST /webhook/funnel/booking/calls`) and copies
  *     its time, status, host and Meet code.
  * Both go by the id, not by CSP_FUNNEL_BOOKING_ENABLED: switching back to GHL must not lose the calls booked meanwhile.
@@ -25,7 +25,8 @@ const UUID_RE = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 export function ghlMayWrite(kind: "setter" | "closer"): string {
   const [id, start, status] = kind === "setter" ? ["appointment_id", "appointment_start", "appointment_status"] : ["closer_appointment_id", "closer_start", "closer_status"];
   return `(IFNULL(${id}, '') NOT LIKE ${CSP_ID} OR (LOWER(${status}) IN ('cancelled', 'noshow')
-    AND LOWER(IFNULL(?3, '')) NOT IN ('cancelled', 'noshow', 'invalid') AND julianday(?2) > julianday(${start})))`;
+    AND LOWER(IFNULL(?3, '')) NOT IN ('cancelled', 'noshow', 'invalid')
+    AND (julianday(?2) > julianday(${start}) OR (julianday(${start}) IS NOT NULL AND julianday(?2) > julianday('now')))))`;
 }
 
 /** The CSP moves a call up to 7 days after its start; a week more for an outcome logged late. */
