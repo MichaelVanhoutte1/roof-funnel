@@ -217,6 +217,9 @@ It calls the Worker's `/admin/*` endpoints (`worker/src/admin.ts`, bearer token,
      Meet when the key parses, else Fathom (`FATHOM_API_KEY`), else nothing (the pipeline stage decides). Meet records
      expire after 30 days; the sync looks back 14. Verified live 2026-11-09 (Fathom path still unexercised). The key can
      act as any Workspace user for Meet data: treat the Worker secret as a Workspace-wide credential, rotate on exposure.
+  4. Calls booked in the roof CSP (`csp-calls.ts`; their id is a UUID): the CSP is the truth for them. Step 3 never writes
+     over one, and one signed `POST /webhook/funnel/booking/calls` per run (only while there are any, last 14 days and
+     ahead, at most 100) copies their time, status, host and Meet code from the CSP, before the attendance read.
 - Pipeline stage names are mapped in `report.ts` (`STAGE_FACTS`). A renamed or new stage shows up on the page as
   "not recognised" until it is added there.
 - A sync run is budgeted for the Workers free plan (under 50 subrequests, D1 calls included): 12 call logs per run
@@ -245,7 +248,8 @@ rule re-checked on `/book`, the IP rate limits; slot reads have their own `RL_SL
 free times from, and book in, the CSP over its signed `POST /webhook/funnel/booking/{slots,book}` (the `CSP_LEADS_URL`
 host, `FUNNEL_LEADS_SECRET`). A slot read sends only the GHL contact id already stored; the upsert happens only on
 `/book`, after the credit re-check. The booking lands on the lead row exactly like a GHL one (setter or closer columns
-by the configured calendar, the CSP appointment id, the Meet code for a closer call), then the CSP push and Cortana's
+by the configured calendar, the CSP appointment id, the Meet code for a closer call; the outcome sync then keeps it in
+step with the CSP, host included), then the CSP push and Cortana's
 step follow; when the CSP answers that the lead already has a call, that call is recorded on the row but the visitor
 only hears "You already have a call booked" (no time, no host). The token binds to whoever submitted the application:
 the phone is typed, never proven, accepted (Michael 2026-12-06, no SMS code; CSP finding RR-057). When a slot read or booking answers

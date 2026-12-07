@@ -159,18 +159,20 @@ function cspLeadOf(env: Env, lead: CalendarLead, ghlId: string | null): CspLead 
 
 /**
  * A booked call onto the lead row, then the CSP push and Cortana's stage step. A closer-calendar booking is the lead's
- * closer call: it goes in the closer columns (for a GHL booking the outcome sync then fills the Meet code and host from
- * GHL; a CSP booking brings its Meet code), and the setter columns stay empty because there is no setter call.
+ * closer call: it goes in the closer columns (the outcome sync then fills the host, and for a GHL booking the Meet code,
+ * from the system that booked it), and the setter columns stay empty because there is no setter call.
  */
 export async function recordBooking(
   env: Env, ctx: ExecutionContext, leadId: number,
   b: { closer: boolean; appointmentId: string; startIso: string; endIso: string; tz: string; ghlContactId: string | null; meetCode?: string | null },
 ): Promise<void> {
   if (b.closer) {
-    // A CSP booking brings its Meet code (null while Google makes it); a GHL booking leaves it to the outcome sync.
+    // A CSP booking brings its Meet code (null while Google makes it); a GHL booking leaves it to the outcome sync. The
+    // host of an earlier call goes: the Meet attendance is read as the host, and the wrong one sees an empty room.
     await env.DB.prepare(
       `UPDATE leads SET closer_appointment_id = ?1, closer_start = ?2, closer_status = 'confirmed', appointment_tz = ?3,
          ghl_contact_id = COALESCE(?4, ghl_contact_id), closer_meet_code = CASE WHEN ?6 = 1 THEN ?7 ELSE closer_meet_code END,
+         closer_host = CASE WHEN ?6 = 1 THEN NULL ELSE closer_host END,
          closer_attended = NULL, closer_attended_source = NULL, closer_minutes = NULL, closer_checked_at = NULL,
          booked_at = ${SQL_NOW}, updated_at = ${SQL_NOW} WHERE id = ?5`,
     ).bind(b.appointmentId, b.startIso, b.tz, b.ghlContactId, leadId, b.meetCode !== undefined ? 1 : 0, b.meetCode ?? null).run();

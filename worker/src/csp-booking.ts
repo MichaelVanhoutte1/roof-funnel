@@ -26,17 +26,18 @@ export type CspBookingEnv = {
 export const CSP_BOOKING_PATHS = {
   slots: "/webhook/funnel/booking/slots",
   book: "/webhook/funnel/booking/book",
+  calls: "/webhook/funnel/booking/calls",
 } as const;
 
 const TIMEOUT_MS = 10_000;
 
 type Fetch = typeof fetch;
-export type CspBookingCfg = { origin: string; secret: string; tokenSecret: string };
+export type CspCallerCfg = { origin: string; secret: string };
+export type CspBookingCfg = CspCallerCfg & { tokenSecret: string };
 export type CspBookingSetup = { cfg: CspBookingCfg } | { off: string };
 
-/** The signed CSP origin and secret, or why there are none: "off" (switch not "true"), else a misconfiguration. */
-export function cspBookingSetup(env: CspBookingEnv): CspBookingSetup {
-  if ((env.CSP_FUNNEL_BOOKING_ENABLED ?? "").trim().toLowerCase() !== "true") return { off: "off" };
+/** The signed CSP origin and secret, or the misconfiguration that leaves none. Says nothing about the booking switch. */
+export function cspCallerSetup(env: CspBookingEnv): { cfg: CspCallerCfg } | { off: string } {
   const secret = (env.FUNNEL_LEADS_SECRET ?? "").trim();
   if (!secret) return { off: "config: FUNNEL_LEADS_SECRET missing" };
   if (secret.length < SECRET_MIN_LENGTH) return { off: "config: FUNNEL_LEADS_SECRET too short" };
@@ -48,10 +49,18 @@ export function cspBookingSetup(env: CspBookingEnv): CspBookingSetup {
   }
   if (base.protocol !== "https:") return { off: "config: CSP_LEADS_URL is not https" };
   if (!CSP_HOSTS.includes(base.hostname)) return { off: "config: CSP_LEADS_URL is not the roof CSP API host" };
+  return { cfg: { origin: base.origin, secret } };
+}
+
+/** What booking in the CSP needs, or why it is not on: "off" (switch not "true"), else a misconfiguration. */
+export function cspBookingSetup(env: CspBookingEnv): CspBookingSetup {
+  if ((env.CSP_FUNNEL_BOOKING_ENABLED ?? "").trim().toLowerCase() !== "true") return { off: "off" };
+  const caller = cspCallerSetup(env);
+  if ("off" in caller) return caller;
   const tokenSecret = (env.BOOKING_TOKEN_SECRET ?? "").trim();
   if (tokenSecret.length < SECRET_MIN_LENGTH) return { off: "config: BOOKING_TOKEN_SECRET missing or too short" };
-  if (tokenSecret === secret) return { off: "config: BOOKING_TOKEN_SECRET must differ from FUNNEL_LEADS_SECRET" };
-  return { cfg: { origin: base.origin, secret, tokenSecret } };
+  if (tokenSecret === caller.cfg.secret) return { off: "config: BOOKING_TOKEN_SECRET must differ from FUNNEL_LEADS_SECRET" };
+  return { cfg: { ...caller.cfg, tokenSecret } };
 }
 
 /** The lead as the CSP books them: the stored application's phone, email and name, and the GHL contact id if known. */
@@ -73,7 +82,8 @@ export type CspBooked = { ok: true; appointment: CspCall };
 /** `existing` = the lead's live CSP call a retried booking answered with (already_booked), when there is one. */
 export type CspBook = CspBooked | { ok: false; refusal?: CspRefusal; error: string; existing?: CspCall };
 
-async function post(cfg: CspBookingCfg, path: string, payload: unknown, fetchImpl: Fetch): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; error: string }> {
+/** One signed POST to the CSP; its JSON object, or an error code. */
+export async function cspPost(cfg: CspCallerCfg, path: string, payload: unknown, fetchImpl: Fetch): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; error: string }> {
   const body = JSON.stringify(payload);
   let res: Response;
   try {
@@ -114,7 +124,7 @@ export function dayIn(iso: string, tz: string): string {
 
 /** Free start times of the lead's calendar from `fromIso` to `toIso`, grouped by day in `tz` (the GHL /slots shape). */
 export async function cspSlots(cfg: CspBookingCfg, lead: CspLead, fromIso: string, toIso: string, tz: string, fetchImpl: Fetch = fetch): Promise<CspSlots> {
-  const r = await post(cfg, CSP_BOOKING_PATHS.slots, { ...lead, from: fromIso, to: toIso }, fetchImpl);
+  const r = await cspPost(cfg, CSP_BOOKING_PATHS.slots, { ...lead, from: fromIso, to: toIso }, fetchImpl);
   if (!r.ok) return r;
   const refusal = refusalOf(r.data);
   if (refusal) return { ok: false, refusal, error: refusal };
@@ -132,7 +142,7 @@ export async function cspSlots(cfg: CspBookingCfg, lead: CspLead, fromIso: strin
 
 /** Books the lead's call at an offered start. */
 export async function cspBook(cfg: CspBookingCfg, lead: CspLead, startIso: string, fetchImpl: Fetch = fetch): Promise<CspBook> {
-  const r = await post(cfg, CSP_BOOKING_PATHS.book, { ...lead, start_at: startIso }, fetchImpl);
+  const r = await cspPost(cfg, CSP_BOOKING_PATHS.book, { ...lead, start_at: startIso }, fetchImpl);
   if (!r.ok) return r;
   const refusal = refusalOf(r.data);
   if (refusal) {

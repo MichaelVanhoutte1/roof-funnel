@@ -217,7 +217,7 @@
 
   function syncErrors(s) {
     if (!s) return [];
-    return ["pipeline", "closerAppointments", "setterCalls", "closerAttendance"].filter(function (k) { return s[k] && s[k].error; }).map(function (k) { return k + ": " + s[k].error; });
+    return ["pipeline", "closerAppointments", "cspCalls", "setterCalls", "closerAttendance"].filter(function (k) { return s[k] && s[k].error; }).map(function (k) { return k + ": " + s[k].error; });
   }
 
   function renderOverview(box) {

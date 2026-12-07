@@ -5,6 +5,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { CSP_CALLS_SQL } from "../src/csp-calls.ts";
 import { realDb } from "./csp-push-helpers.ts";
 
 function plan(sql: string): string {
@@ -15,6 +16,7 @@ function plan(sql: string): string {
 const HOT: Array<[string, string]> = [
   ["outcome sync: lead by setter appointment", "SELECT MAX(id) FROM leads WHERE appointment_id = 'x'"],
   ["outcome sync: lead by closer appointment", "SELECT MAX(id) FROM leads WHERE closer_appointment_id = 'x'"],
+  ["outcome sync: leads holding a CSP call", CSP_CALLS_SQL],
 ];
 
 for (const [name, sql] of HOT) {
