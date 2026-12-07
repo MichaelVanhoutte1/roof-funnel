@@ -4,9 +4,10 @@
  * Mount: <div id="dealer-survey" data-api="https://api.example.com" data-calendar="<GHL booking widget URL>">
  *
  * Flow: city → owner → capital → name → email → phone → timeline → POST /lead → calendar | not-a-fit | thanks.
- * The phone step's Continue saves the lead (POST /lead/partial with the credit-check consent) so the soft credit check
+ * The phone step's Continue saves the lead (POST /lead/partial with the credit-check and SMS consent) so the soft credit check
  * runs while the visitor answers the timeline question; the final submit then finds the result already stored.
  * Abandonment: the same partial save, without consent, once a valid phone exists and the visitor leaves or idles.
+ * The saves and their consent live in assets/survey-consent.js (load it first; tested in worker/test/survey-consent.test.ts).
  */
 (function () {
   "use strict";
@@ -19,8 +20,6 @@
   var THANKYOU_URL = mount.getAttribute("data-thankyou") || "/thankyou-page/";
   var HONEYPOT_FIELD = "contact_fax";
   var PREVIEW = /[?&]sv_preview=calendar/.test(window.location.search);
-  /* Version of the soft credit check disclosure shown under the phone step's button; sent with the phone step's save and the full submit. */
-  var CREDIT_CONSENT = "soft-pull-v1";
 
   var STEPS = [
     { key: "city", type: "text", q: "What city are you located in?", placeholder: "e.g. Tampa, FL", autocomplete: "address-level2", aria: "Your city" },
@@ -178,7 +177,7 @@
   var state = { step: 0, advancing: false, submitting: false, answers: {}, phone: "" };
   var refs = { inputs: {}, errors: {}, choices: {} };
   var advanceTimer = null, abandonTimer = null;
-  var partialSent = false, fullSent = false, partialPhone = null, phoneEditedAt = 0;
+  var fullSent = false, phoneEditedAt = 0;
   /* The full application exactly as last submitted: re-sent once for a fresh booking token (withFreshToken). */
   var lastLeadBody = null;
 
@@ -233,6 +232,7 @@
         placeholder: s.placeholder, autocomplete: s.autocomplete, enterkeyhint: "done",
         maxlength: s.type === "tel" ? "14" : undefined, pattern: s.type === "tel" ? "[0-9() -]*" : undefined,
         inputmode: s.type === "tel" ? "numeric" : s.type === "email" ? "email" : undefined, "aria-label": s.aria,
+        "aria-describedby": s.type === "tel" ? "sv-phone-consent" : undefined,
       });
       if (s.type === "tel") {
         input.addEventListener("keydown", function (e) {
@@ -245,6 +245,7 @@
           phoneEditedAt = Date.now();
           input.value = formatPhone(d);
           setError(s.key, "");
+          if (refs.phoneNote) refs.phoneNote.textContent = "";
         });
       } else {
         input.addEventListener("input", function () { setError(s.key, ""); });
@@ -255,8 +256,15 @@
       var err = el("p", { class: "sv-error", role: "alert", id: "sv-" + s.key + "-error" });
       refs.errors[s.key] = err;
       slide.appendChild(err);
-      slide.appendChild(el("button", { type: "submit", class: "sv-cta", text: "Continue" }));
-      if (s.type === "tel") slide.appendChild(el("p", { class: "sv-hint", html: 'By continuing, you agree to our <a href="/privacy-policy/" target="_blank" rel="noopener">Privacy Policy</a>, including a soft credit check to pre-qualify you. It won\'t affect your credit score.' }));
+      var cta = el("button", { type: "submit", class: "sv-cta", text: "Continue", "aria-describedby": s.type === "tel" ? "sv-phone-consent" : undefined });
+      slide.appendChild(cta);
+      if (s.type === "tel") {
+        refs.phoneCta = cta;
+        /* Shown when a keyboard "Done" / Enter submit is stopped: consent needs the tap on Continue. */
+        slide.appendChild(refs.phoneNote = el("p", { class: "sv-note", "aria-live": "polite", id: "sv-phone-note" }));
+        cta.addEventListener("click", function () { saver.markCta(); });
+      }
+      if (s.type === "tel") slide.appendChild(refs.phoneConsent = el("p", { class: "sv-hint", id: "sv-phone-consent", html: 'By continuing, you agree to our <a href="/privacy-policy/" target="_blank" rel="noopener">Privacy Policy</a> and <a href="/terms/" target="_blank" rel="noopener">Terms</a>, including a soft credit check to pre&#8209;qualify you (it won\'t affect your credit score), and to calls and texts from Start Roof Rejuvenating about your application and your scheduled calls at the number above. Message frequency varies. Msg &amp; data rates may apply. Reply STOP to opt out, HELP for help. Agreeing to texts is not a condition of purchase.' }));
     }
     track.appendChild(slide);
   });
@@ -364,21 +372,13 @@
     return p;
   }
 
-  /* withConsent: the visitor pressed Continue on the phone step under the credit-check disclosure, so the API may
-     start the soft credit check now. Abandonment saves never carry it. */
-  function sendPartial(force, withConsent) {
-    if (partialSent || fullSent || state.submitting) return; /* the full submit is on its way (it can take ~10 s) */
-    var c = readContact();
-    if (!c.phone || c.digits.length !== 10) return;
-    if (!force && Date.now() - phoneEditedAt < PHONE_SETTLE_MS) return;
-    var body = payloadBase();
-    body.survey_partial = true;
-    if (withConsent) body.credit_consent = CREDIT_CONSENT;
-    try {
-      fetch(API + "/lead/partial", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), keepalive: true })
-        .then(function (r) { if (r.ok) { partialSent = true; partialPhone = c.phone; } }).catch(function () {});
-    } catch (e) {}
-  }
+  /* The saves before the full submit and their consent (assets/survey-consent.js): sendPartial(force, withConsent). */
+  var saver = window.svConsent ? window.svConsent.create({
+    api: API, readContact: readContact, payloadBase: payloadBase, settleMs: PHONE_SETTLE_MS,
+    busy: function () { return fullSent || state.submitting; }, editedAt: function () { return phoneEditedAt; },
+  }) : null;
+  if (!saver) console.warn("survey: assets/survey-consent.js did not load; no saves before the full submit, no consent");
+  function sendPartial(force, withConsent) { if (saver) saver.send(force, withConsent); }
 
   function clearAbandonTimer() { if (abandonTimer) { clearTimeout(abandonTimer); abandonTimer = null; } }
   function scheduleAbandonTimer() {
@@ -444,7 +444,7 @@
   /* Qualified fallback: no phone captured within the abandonment window, or the visitor leaves → send with the email. */
   var qualifiedTimer = null, qualifiedFired = false;
   function fireQualifiedWithEmail() {
-    if (qualifiedFired || partialSent || fullSent) return;
+    if (qualifiedFired || (saver && saver.partialSent()) || fullSent) return;
     if (phoneE164(nationalDigits(refs.inputs.phone.value || ""))) return; // a phone exists: the lead save carries it instead
     var v = (refs.inputs.email.value || "").trim();
     if (!isValidEmail(v) || !/^Yes/.test(state.answers.capital || "")) return;
@@ -485,6 +485,15 @@
     if (s.key === "phone") {
       if (!c.phone) { setError("phone", "Enter a valid 10-digit phone number"); return; }
       setError("phone", "");
+      // Consent comes only from pressing THIS step's Continue with the disclosure in view: a keyboard "Done" / Enter
+      // submit (the submitter is then the form's default button, or none) only brings the disclosure into view.
+      var viaCta = e.submitter ? e.submitter === refs.phoneCta : !!saver && saver.ctaRecently();
+      if (!viaCta) {
+        if (refs.phoneConsent && refs.phoneConsent.scrollIntoView) refs.phoneConsent.scrollIntoView({ block: "nearest" });
+        refs.phoneCta.focus();
+        refs.phoneNote.textContent = "Press Continue to agree and continue.";
+        return;
+      }
       // Save the lead now, with consent: the API starts the credit check while the last question is answered.
       if (!PREVIEW) sendPartial(true, true);
       goTo(state.step + 1); return;
@@ -507,7 +516,8 @@
     setError(lastKey, "");
     setSubmitting(true);
     var body = payloadBase();
-    body.credit_consent = CREDIT_CONSENT;
+    if (saver) { var cf = saver.fields(); Object.keys(cf).forEach(function (k) { body[k] = cf[k]; }); }
+    var partialPhone = saver && saver.partialPhone();
     if (partialPhone && partialPhone !== c.phone) body.superseded_phone = partialPhone;
     lastLeadBody = body;
     fetch(API + "/lead", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })

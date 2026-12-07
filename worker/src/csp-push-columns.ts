@@ -2,7 +2,7 @@
  * What of a D1 row the CSP receives (csp-push.ts). An explicit allowlist per table: a column a later migration adds is
  * never sent until someone classifies it here (test/csp-push.test.ts fails until every column is either sent or held
  * back). The sent set is the contract's (every column of `leads` at migration 0013 and of `email_captures` at 0004),
- * minus `credit_identity`, plus the ordering key `csp_changed_at`. `video_watches` (0015) is held back since video
+ * minus `credit_identity`, plus the ordering key `csp_changed_at` and the SMS consent evidence (0017). `video_watches` (0015) is held back since video
  * tracking moved into the CSP (2026-11-24: the pages post there; the CSP keeps its own table).
  */
 export type Kind = "lead" | "email_capture";
@@ -22,7 +22,8 @@ const LEAD_COLUMNS = [
   "closer_meet_code", "closer_attended", "closer_attended_source", "closer_minutes", "closer_checked_at", "closer_host",
   "appointment_status", "setter_host", "setter_attended_manual", "closer_attended_manual", "won_manual", "cash_manual",
   "close_date_manual", "outcome_manual_at", "phone_line_type", "phone_carrier", "phone_lookup_at", "booked_at",
-  "ghl_abandoned_at", "ghl_abandoned_attempts", "csp_changed_at",
+  "ghl_abandoned_at", "ghl_abandoned_attempts", "sms_consent", "sms_consent_at", "sms_consent_ip", "sms_consent_phone",
+  "sms_consent_url", "csp_changed_at",
 ] as const;
 
 const CAPTURE_COLUMNS = [
