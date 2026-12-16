@@ -130,13 +130,31 @@
     var fmt = function (n) { return "$" + Math.round(n).toLocaleString("en-US"); };
     var mode = "start";
     var roof = document.getElementById("rc-roof"), price = document.getElementById("rc-price");
-    function pills() { return rc.querySelectorAll('.rc-pks[data-mode="' + mode + '"] .rc-card-pk'); }
-    function current() { var on = rc.querySelector('.rc-pks[data-mode="' + mode + '"] .rc-card-pk.is-on'); return on || pills()[0]; }
+    function current() {
+      var grid = '.rc-pks[data-mode="' + mode + '"] ';
+      return rc.querySelector(grid + ".rc-card-pk.is-on:not([hidden])") || rc.querySelector(grid + ".rc-card-pk:not([hidden])");
+    }
+    /* Kick Starter: a fourth starting package, hidden until the closer clicks the + (and hidden again on a second click). */
+    var add = document.getElementById("rc-add"), extra = rc.querySelector(".rc-card-pk.pk-extra");
+    if (add && extra) {
+      add.addEventListener("click", function () {
+        var grid = extra.parentNode, show = extra.hidden;
+        extra.hidden = !show;
+        grid.classList.toggle("has-extra", show);
+        add.classList.toggle("is-open", show);
+        add.setAttribute("aria-expanded", show ? "true" : "false");
+        add.setAttribute("aria-label", show ? "Hide the Kick Starter package" : "Add the Kick Starter package");
+        var pick = show ? extra : (extra.classList.contains("is-on") ? grid.querySelector(".pk-popular") : null);
+        if (pick) grid.querySelectorAll(".rc-card-pk").forEach(function (x) { x.classList.toggle("is-on", x === pick); });
+        render();
+      });
+    }
     rc.querySelectorAll(".rc-switch button").forEach(function (b) {
       b.addEventListener("click", function () {
         mode = b.getAttribute("data-mode");
         rc.querySelectorAll(".rc-switch button").forEach(function (x) { var on = x === b; x.classList.toggle("is-on", on); x.setAttribute("aria-selected", on ? "true" : "false"); });
         rc.querySelectorAll(".rc-pks").forEach(function (g) { g.hidden = g.getAttribute("data-mode") !== mode; });
+        if (add) add.hidden = mode !== "start";
         render();
       });
     });
