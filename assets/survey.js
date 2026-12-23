@@ -736,7 +736,7 @@
     }
 
     function drawTimes() {
-      times.innerHTML = ""; err.textContent = ""; selectBtn.disabled = true;
+      times.innerHTML = ""; times.scrollTop = 0; err.textContent = ""; selectBtn.disabled = true;
       if (!st.day) { dayH.textContent = "Pick a day"; countP.textContent = "Choose a highlighted date to see times."; return; }
       var list = slotsFor(st.day);
       dayH.textContent = fmtInTz(st.day + "T12:00:00", st.tz, { weekday: "long", month: "short", day: "numeric" });
